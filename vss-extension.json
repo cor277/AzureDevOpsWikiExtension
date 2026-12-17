@@ -2,10 +2,13 @@
   "manifestVersion": 1,
   "id": "wiki-comment-and-revision",
   "publisher": "DynamicsConsulting",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "name": "Wiki Review – Comments & Revisions",
   "description": "Comment on Azure DevOps Wiki pages and propose revisions (track changes) that reviewers approve before they are applied.",
   "public": false,
+  "galleryFlags": [
+    "Preview"
+  ],
   "categories": [
     "Azure Repos"
   ],
