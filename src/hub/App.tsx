@@ -1,0 +1,574 @@
+import * as React from "react";
+import * as SDK from "azure-devops-extension-sdk";
+import { CommonServiceIds, IProjectPageService } from "azure-devops-extension-api";
+import { Button } from "azure-devops-ui/Button";
+import { Spinner, SpinnerSize } from "azure-devops-ui/Spinner";
+
+import { CommentThread, PageKey, ReviewSettings, Revision, DEFAULT_SETTINGS } from "../services/models";
+import { WikiInfo, flattenTree, getPage, getPageTree, isProjectAdmin, listWikis, loadRepoFile } from "../services/wikiService";
+import * as store from "../services/reviewStore";
+import { applyRevision, isApproved, occurrenceIndexes } from "../services/revisionLogic";
+import { applyTrackChanges, highlightQuote, renderMarkdown } from "../components/markdown";
+import { CommentsPanel } from "../components/CommentsPanel";
+import { RevisionsPanel } from "../components/RevisionsPanel";
+import { SettingsDialog, SuggestDialog, SuggestResult } from "../components/Dialogs";
+import { t } from "../i18n";
+
+interface PageState {
+  path: string;
+  content: string;
+  eTag: string;
+}
+
+interface SelectionPopup {
+  text: string;
+  /** Index of this occurrence of `text` within the rendered page (0-based). */
+  occurrence: number;
+  x: number;
+  y: number;
+}
+
+type Dialog = { kind: "suggest"; selection: string; occurrence: number } | { kind: "settings" } | undefined;
+
+export function App() {
+  const me = React.useMemo(() => store.currentUser(), []);
+  const [project, setProject] = React.useState<{ id: string; name: string }>();
+  const [wikis, setWikis] = React.useState<WikiInfo[]>([]);
+  const [wiki, setWiki] = React.useState<WikiInfo>();
+  const [pages, setPages] = React.useState<{ path: string; depth: number }[]>([]);
+  const [pageFilter, setPageFilter] = React.useState("");
+  const [page, setPage] = React.useState<PageState>();
+  const [loadingPage, setLoadingPage] = React.useState(false);
+  const [comments, setComments] = React.useState<CommentThread[]>([]);
+  const [revisions, setRevisions] = React.useState<Revision[]>([]);
+  const [counts, setCounts] = React.useState<Record<string, { c: number; r: number }>>({});
+  const [settings, setSettings] = React.useState<ReviewSettings>(DEFAULT_SETTINGS);
+  const [isAdmin, setIsAdmin] = React.useState(false);
+  const [tab, setTab] = React.useState<"comments" | "revisions">("comments");
+  const [draftQuote, setDraftQuote] = React.useState<string>();
+  const [popup, setPopup] = React.useState<SelectionPopup>();
+  const [dialog, setDialog] = React.useState<Dialog>();
+  const [showChanges, setShowChanges] = React.useState(true);
+  const [selectedComment, setSelectedComment] = React.useState<string>();
+  const [selectedRevision, setSelectedRevision] = React.useState<string>();
+  const [error, setError] = React.useState<string>();
+  const [info, setInfo] = React.useState<string>();
+
+  const contentRef = React.useRef<HTMLDivElement>(null);
+  const scrollRef = React.useRef<HTMLDivElement>(null);
+
+  const report = (e: any) => {
+    console.error(e);
+    setError(e && e.message ? e.message : String(e));
+  };
+
+  const pageKey = (): PageKey | undefined => (project && wiki && page ? { projectId: project.id, wikiId: wiki.id, path: page.path } : undefined);
+
+  // ---- bootstrap -------------------------------------------------------------
+  React.useEffect(() => {
+    (async () => {
+      const svc = await SDK.getService<IProjectPageService>(CommonServiceIds.ProjectPageService);
+      const p = await svc.getProject();
+      if (!p) throw new Error(t("projectNotFound"));
+      setProject({ id: p.id, name: p.name });
+      const [ws, st, admin] = await Promise.all([listWikis(p.id), store.getSettings(p.id), isProjectAdmin(p.id)]);
+      setSettings(st);
+      setIsAdmin(admin);
+      setWikis(ws);
+      const remembered = localStorage.getItem(`wr-wiki-${p.id}`);
+      setWiki(ws.find(w => w.id === remembered) || ws.find(w => w.type === "projectWiki") || ws[0]);
+    })().catch(report);
+  }, []);
+
+  // ---- wiki changed: load tree --------------------------------------------------
+  React.useEffect(() => {
+    if (!project || !wiki) return;
+    localStorage.setItem(`wr-wiki-${project.id}`, wiki.id);
+    setPage(undefined);
+    getPageTree(project.id, wiki)
+      .then(tree => {
+        const flat = flattenTree(tree);
+        setPages(flat);
+        const remembered = localStorage.getItem(`wr-page-${wiki.id}`);
+        const first = flat.find(p => p.path === remembered) || flat[0];
+        if (first) openPage(first.path);
+      })
+      .catch(report);
+    refreshCounts();
+  }, [project, wiki]);
+
+  const refreshCounts = React.useCallback(async () => {
+    if (!project || !wiki) return;
+    try {
+      const [cs, rs] = await Promise.all([store.getAllComments(project.id), store.getAllRevisions(project.id)]);
+      const map: Record<string, { c: number; r: number }> = {};
+      const get = (p: string) => (map[p] = map[p] || { c: 0, r: 0 });
+      cs.filter(c => c.wikiId === wiki.id && c.status === "active").forEach(c => get(c.path).c++);
+      rs.filter(r => r.wikiId === wiki.id && r.status === "pending").forEach(r => get(r.path).r++);
+      setCounts(map);
+    } catch (e) {
+      report(e);
+    }
+  }, [project, wiki]);
+
+  // ---- page --------------------------------------------------------------------
+  const openPage = async (path: string) => {
+    if (!project || !wiki) return;
+    setLoadingPage(true);
+    setPopup(undefined);
+    setDraftQuote(undefined);
+    setSelectedComment(undefined);
+    setSelectedRevision(undefined);
+    try {
+      localStorage.setItem(`wr-page-${wiki.id}`, path);
+      const key = { projectId: project.id, wikiId: wiki.id, path };
+      const [p, cs, rs] = await Promise.all([getPage(project.id, wiki, path), store.getComments(key), store.getRevisions(key)]);
+      setPage({ path: p.path || path, content: p.content, eTag: p.eTag });
+      setComments(cs);
+      setRevisions(rs);
+      scrollRef.current?.scrollTo(0, 0);
+    } catch (e) {
+      report(e);
+    } finally {
+      setLoadingPage(false);
+    }
+  };
+
+  const reloadReviewData = async (reloadContent = false) => {
+    const key = pageKey();
+    if (!key || !project || !wiki) return;
+    const [cs, rs] = await Promise.all([store.getComments(key), store.getRevisions(key)]);
+    setComments(cs);
+    setRevisions(rs);
+    if (reloadContent) {
+      const p = await getPage(project.id, wiki, key.path);
+      setPage({ path: key.path, content: p.content, eTag: p.eTag });
+    }
+    refreshCounts();
+  };
+
+  // ---- rendering + highlights -------------------------------------------------------
+  const pendingRevisions = revisions.filter(r => r.status === "pending");
+  const html = React.useMemo(() => {
+    if (!page) return "";
+    const src = showChanges ? applyTrackChanges(page.content, pendingRevisions) : page.content;
+    return renderMarkdown(src);
+  }, [page, showChanges, revisions]);
+
+  React.useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    el.innerHTML = html;
+    comments
+      .filter(c => c.status === "active" && c.quote)
+      .forEach(c => highlightQuote(el, c.quote, "wr-mark" + (c.id === selectedComment ? " wr-mark-selected" : ""), c.id));
+    if (draftQuote) highlightQuote(el, draftQuote, "wr-mark wr-mark-draft", "draft");
+    el.querySelectorAll<HTMLElement>("[data-rev]").forEach(n => n.classList.toggle("wr-rev-selected", n.dataset.rev === selectedRevision));
+    // images stored in the wiki repository need authentication
+    if (project && wiki) {
+      el.querySelectorAll<HTMLImageElement>("img").forEach(img => {
+        const src = img.getAttribute("src") || "";
+        if (!src || /^(https?:|data:|blob:)/i.test(src)) return;
+        const clean = decodeURIComponent(src.split(/[?#]/)[0]).replace(/^\.\//, "");
+        loadRepoFile(project.id, wiki, clean).then(u => (img.src = u)).catch(() => undefined);
+      });
+    }
+  }, [html, comments, selectedComment, selectedRevision, draftQuote, loadingPage]);
+
+  // scroll to the selected comment's highlight
+  React.useEffect(() => {
+    if (!selectedComment || !contentRef.current) return;
+    const m = contentRef.current.querySelector<HTMLElement>(`mark[data-comment="${selectedComment}"]`);
+    m?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [selectedComment]);
+
+  React.useEffect(() => {
+    if (!selectedRevision || !contentRef.current) return;
+    const m = contentRef.current.querySelector<HTMLElement>(`[data-rev="${selectedRevision}"]`);
+    m?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [selectedRevision]);
+
+  const onContentMouseUp = () => {
+    const sel = window.getSelection();
+    const container = scrollRef.current;
+    if (!sel || sel.isCollapsed || !container || !contentRef.current) {
+      setPopup(undefined);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text || !contentRef.current.contains(sel.anchorNode)) {
+      setPopup(undefined);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
+    const host = container.getBoundingClientRect();
+    // how many times the selected text appears before the selection (rendered text, whitespace-insensitive)
+    const pre = document.createRange();
+    pre.setStart(contentRef.current, 0);
+    pre.setEnd(range.startContainer, range.startOffset);
+    const squash = (t: string) => t.replace(/\s+/g, "");
+    const occurrence = occurrenceIndexes(squash(pre.toString()), squash(text)).length;
+    setPopup({ text, occurrence, x: rect.left - host.left + rect.width / 2, y: rect.top - host.top + container.scrollTop - 8 });
+  };
+
+  const onContentClick = (e: React.MouseEvent) => {
+    const target = e.target as HTMLElement;
+    const mark = target.closest("mark[data-comment]") as HTMLElement | null;
+    if (mark && mark.dataset.comment !== "draft") {
+      setTab("comments");
+      setSelectedComment(mark.dataset.comment);
+      return;
+    }
+    const rev = target.closest("[data-rev]") as HTMLElement | null;
+    if (rev) {
+      setTab("revisions");
+      setSelectedRevision(rev.dataset.rev);
+      return;
+    }
+    const a = target.closest("a") as HTMLAnchorElement | null;
+    if (a) {
+      const href = a.getAttribute("href") || "";
+      e.preventDefault();
+      if (/^(https?:|mailto:)/i.test(href)) {
+        window.open(href, "_blank", "noopener");
+      } else if (href.startsWith("#")) {
+        contentRef.current?.querySelector(href)?.scrollIntoView();
+      } else {
+        // relative wiki link: /Parent/Child-Page or ./Child
+        let path = decodeURIComponent(href.split(/[?#]/)[0]).replace(/\.md$/i, "").replace(/-/g, " ");
+        if (!path.startsWith("/") && page) path = page.path.replace(/\/[^/]*$/, "") + "/" + path.replace(/^\.\//, "");
+        const match = pages.find(p => p.path.toLowerCase() === path.toLowerCase());
+        if (match) openPage(match.path);
+      }
+    }
+  };
+
+  // ---- comment actions ------------------------------------------------------------------
+  const startComment = (quote: string) => {
+    setPopup(undefined);
+    window.getSelection()?.removeAllRanges();
+    setTab("comments");
+    setSelectedComment(undefined);
+    setDraftQuote(quote);
+  };
+
+  const createComment = async (quote: string, text: string) => {
+    const key = pageKey();
+    if (!key) return;
+    try {
+      const c: CommentThread = {
+        ...key,
+        id: store.newId(),
+        kind: "comment",
+        quote,
+        author: me,
+        text,
+        createdAt: new Date().toISOString(),
+        status: "active",
+        replies: []
+      };
+      await store.saveComment(c);
+      setDraftQuote(undefined);
+      await reloadReviewData();
+      setSelectedComment(c.id);
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  const replyComment = async (c: CommentThread, text: string) => {
+    try {
+      await store.mutateComment(c.projectId, c.id, d => ({
+        ...d,
+        replies: [...d.replies, { id: store.newId(), author: me, text, createdAt: new Date().toISOString() }]
+      }));
+      await reloadReviewData();
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  const toggleResolve = async (c: CommentThread) => {
+    try {
+      await store.mutateComment(c.projectId, c.id, d =>
+        d.status === "active"
+          ? { ...d, status: "resolved", resolvedBy: me, resolvedAt: new Date().toISOString() }
+          : { ...d, status: "active", resolvedBy: undefined, resolvedAt: undefined }
+      );
+      await reloadReviewData();
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  const deleteComment = async (c: CommentThread) => {
+    try {
+      await store.deleteComment(c);
+      await reloadReviewData();
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  // ---- revision actions ----------------------------------------------------------------
+  const createRevision = async (partial: Partial<Revision>) => {
+    const key = pageKey();
+    if (!key || !page) return;
+    const r: Revision = {
+      ...key,
+      id: store.newId(),
+      kind: "revision",
+      type: "replace",
+      title: "",
+      author: me,
+      createdAt: new Date().toISOString(),
+      baseETag: page.eTag,
+      status: "pending",
+      votes: [],
+      replies: [],
+      ...partial
+    };
+    await store.saveRevision(r);
+    setDialog(undefined);
+    setTab("revisions");
+    await reloadReviewData();
+    setSelectedRevision(r.id);
+    setInfo(t("revisionSubmitted"));
+  };
+
+  const submitSuggestion = async (s: SuggestResult) => {
+    try {
+      await createRevision({ type: "replace", ...s });
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  const doApply = async (r: Revision) => {
+    if (!wiki) return;
+    const result = await applyRevision(r, wiki);
+    if (result.status === "applied") setInfo(t("revisionApplied", { title: r.title }));
+    else setError(result.statusMessage || t("cannotApply"));
+    await reloadReviewData(true);
+  };
+
+  const vote = async (r: Revision, v: "approved" | "rejected" | undefined) => {
+    try {
+      const updated = await store.mutateRevision(r.projectId, r.id, d => {
+        const votes = d.votes.filter(x => x.user.id !== me.id);
+        if (v) votes.push({ user: me, vote: v, at: new Date().toISOString() });
+        return { ...d, votes };
+      });
+      if (v === "approved" && settings.autoApply && updated.status === "pending" && isApproved(updated, settings)) {
+        await doApply(updated);
+      } else {
+        await reloadReviewData();
+      }
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  const apply = async (r: Revision) => {
+    try {
+      await doApply(r);
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  const closeRevision = async (r: Revision, status: "withdrawn" | "rejected") => {
+    try {
+      await store.mutateRevision(r.projectId, r.id, d => ({ ...d, status, closedBy: me, closedAt: new Date().toISOString() }));
+      await reloadReviewData();
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  const replyRevision = async (r: Revision, text: string) => {
+    try {
+      await store.mutateRevision(r.projectId, r.id, d => ({
+        ...d,
+        replies: [...d.replies, { id: store.newId(), author: me, text, createdAt: new Date().toISOString() }]
+      }));
+      await reloadReviewData();
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  const saveSettings = async (s: ReviewSettings) => {
+    if (!project || !isAdmin) return;
+    try {
+      setSettings(await store.saveSettings(project.id, s));
+      setDialog(undefined);
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  // ---- render -------------------------------------------------------------------------
+  const visiblePages = pageFilter ? pages.filter(p => p.path.toLowerCase().includes(pageFilter.toLowerCase())) : pages;
+  const activeComments = comments.filter(c => c.status === "active").length;
+
+  if (!project) {
+    return (
+      <div className="wr-center">
+        {error ? <div className="wr-error">{error}</div> : <Spinner size={SpinnerSize.large} label={t("loading")} />}
+      </div>
+    );
+  }
+
+  return (
+    <div className="wr-root">
+      <header className="wr-header">
+        <h1>{t("appTitle")}</h1>
+        <select
+          value={wiki?.id || ""}
+          onChange={e => setWiki(wikis.find(w => w.id === e.target.value))}
+          aria-label={t("wiki")}
+        >
+          {wikis.map(w => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
+        </select>
+        <div className="wr-spacer" />
+        <label className="wr-check wr-inline">
+          <input type="checkbox" checked={showChanges} onChange={e => setShowChanges(e.target.checked)} />
+          {t("showChanges")}
+        </label>
+        <Button text={t("refresh")} iconProps={{ iconName: "Refresh" }} subtle onClick={() => page && openPage(page.path)} />
+        {isAdmin ? (
+          <Button text={t("settings")} iconProps={{ iconName: "Settings" }} subtle onClick={() => setDialog({ kind: "settings" })} />
+        ) : (
+          <span
+            className="wr-meta"
+            title={t("settingsAdminOnly")}
+          >
+            {t("requiredApprovalsReadonly", { n: Math.max(1, settings.requiredApprovals) })}
+            {settings.allowSelfApproval ? t("selfApprovalAllowed") : ""}
+          </span>
+        )}
+        <span className="wr-version" title={t("versionTitle")}>v{SDK.getExtensionContext().version}</span>
+      </header>
+
+      {error && (
+        <div className="wr-banner wr-banner-error">
+          {error}
+          <button className="wr-icon-btn" onClick={() => setError(undefined)} aria-label={t("close")}>✕</button>
+        </div>
+      )}
+      {info && (
+        <div className="wr-banner wr-banner-info">
+          {info}
+          <button className="wr-icon-btn" onClick={() => setInfo(undefined)} aria-label={t("close")}>✕</button>
+        </div>
+      )}
+
+      <div className="wr-body">
+        <nav className="wr-nav">
+          <input className="wr-search" placeholder={t("filterPages")} value={pageFilter} onChange={e => setPageFilter(e.target.value)} />
+          <ul>
+            {visiblePages.map(p => {
+              const cnt = counts[p.path];
+              const name = p.path.split("/").pop();
+              return (
+                <li key={p.path}>
+                  <button
+                    className={"wr-nav-item" + (page?.path === p.path ? " active" : "")}
+                    style={{ paddingLeft: 8 + (pageFilter ? 0 : p.depth * 14) }}
+                    onClick={() => openPage(p.path)}
+                    title={p.path}
+                  >
+                    <span className="wr-nav-name">{pageFilter ? p.path : name}</span>
+                    {cnt && cnt.r > 0 && <span className="wr-badge wr-badge-rev" title={t("pendingRevisionsBadge")}>{cnt.r}</span>}
+                    {cnt && cnt.c > 0 && <span className="wr-badge" title={t("activeCommentsBadge")}>{cnt.c}</span>}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+
+        <main className="wr-main" ref={scrollRef} onMouseUp={onContentMouseUp}>
+          {loadingPage && <div className="wr-center"><Spinner size={SpinnerSize.large} /></div>}
+          {!loadingPage && page && (
+            <div className="wr-page-head">
+              <h2>{page.path.split("/").pop()}</h2>
+              <div className="wr-spacer" />
+            </div>
+          )}
+          {/* always mounted: the content is written into it by a layout effect */}
+          <article
+            className="wr-markdown"
+            ref={contentRef}
+            onClick={onContentClick}
+            style={{ display: !loadingPage && page ? undefined : "none" }}
+          />
+          {!loadingPage && !page && pages.length === 0 && <div className="wr-empty">{t("noPages")}</div>}
+          {popup && (
+            <div className="wr-popup" style={{ left: popup.x, top: popup.y }} onMouseUp={e => e.stopPropagation()}>
+              <button onMouseDown={e => e.preventDefault()} onClick={() => startComment(popup.text)}>{t("popupComment")}</button>
+              <button
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => {
+                  setPopup(undefined);
+                  setDialog({ kind: "suggest", selection: popup.text, occurrence: popup.occurrence });
+                }}
+              >
+                {t("popupSuggest")}
+              </button>
+            </div>
+          )}
+        </main>
+
+        <aside className="wr-side">
+          <div className="wr-tabs">
+            <button className={tab === "comments" ? "active" : ""} onClick={() => setTab("comments")}>
+              {t("tabComments")} {activeComments > 0 && <span className="wr-badge">{activeComments}</span>}
+            </button>
+            <button className={tab === "revisions" ? "active" : ""} onClick={() => setTab("revisions")}>
+              {t("tabRevisions")} {pendingRevisions.length > 0 && <span className="wr-badge wr-badge-rev">{pendingRevisions.length}</span>}
+            </button>
+          </div>
+          {tab === "comments" ? (
+            <CommentsPanel
+              comments={comments}
+              me={me}
+              selectedId={selectedComment}
+              draftQuote={draftQuote}
+              onSelect={setSelectedComment}
+              onCreate={createComment}
+              onCancelDraft={() => setDraftQuote(undefined)}
+              onReply={replyComment}
+              onToggleResolve={toggleResolve}
+              onDelete={deleteComment}
+            />
+          ) : (
+            <RevisionsPanel
+              revisions={revisions}
+              settings={settings}
+              me={me}
+              selectedId={selectedRevision}
+              onSelect={setSelectedRevision}
+              onVote={vote}
+              onApply={apply}
+              onWithdraw={r => closeRevision(r, "withdrawn")}
+              onCloseRejected={r => closeRevision(r, "rejected")}
+              onReply={replyRevision}
+            />
+          )}
+        </aside>
+      </div>
+
+      {dialog?.kind === "suggest" && page && (
+        <SuggestDialog source={page.content} selection={dialog.selection} occurrence={dialog.occurrence} onSubmit={submitSuggestion} onClose={() => setDialog(undefined)} />
+      )}
+      {dialog?.kind === "settings" && isAdmin && <SettingsDialog settings={settings} onSave={saveSettings} onClose={() => setDialog(undefined)} />}
+    </div>
+  );
+}

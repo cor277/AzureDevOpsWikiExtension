@@ -1,0 +1,84 @@
+{
+  "manifestVersion": 1,
+  "id": "wiki-comment-and-revision",
+  "publisher": "DynamicsConsulting",
+  "version": "1.0.7",
+  "name": "Wiki Review – Comments & Revisions",
+  "description": "Comment on Azure DevOps Wiki pages and propose revisions (track changes) that reviewers approve before they are applied.",
+  "public": false,
+  "categories": [
+    "Azure Repos"
+  ],
+  "tags": [
+    "wiki",
+    "review",
+    "comments",
+    "track changes",
+    "approval"
+  ],
+  "targets": [
+    {
+      "id": "Microsoft.VisualStudio.Services"
+    }
+  ],
+  "icons": {
+    "default": "static/logo.png"
+  },
+  "content": {
+    "details": {
+      "path": "README.md"
+    },
+    "license": {
+      "path": "LICENSE"
+    }
+  },
+  "scopes": [
+    "vso.wiki_write",
+    "vso.code"
+  ],
+  "contributions": [
+    {
+      "id": "wiki-review-hub",
+      "type": "ms.vss-web.hub",
+      "targets": [
+        "ms.vss-web.home-hub-group"
+      ],
+      "properties": {
+        "name": "Wiki Review",
+        "uri": "dist/hub/hub.html",
+        "icon": {
+          "light": "static/logo.png",
+          "dark": "static/logo.png"
+        }
+      }
+    }
+  ],
+  "files": [
+    {
+      "path": "dist",
+      "addressable": true
+    },
+    {
+      "path": "static",
+      "addressable": true
+    }
+  ],
+  "repository": {
+    "type": "git",
+    "uri": "https://github.com/cor277/AzureDevOpsWikiExtension"
+  },
+  "links": {
+    "getstarted": {
+      "uri": "https://github.com/cor277/AzureDevOpsWikiExtension#readme"
+    },
+    "support": {
+      "uri": "https://github.com/cor277/AzureDevOpsWikiExtension/issues"
+    },
+    "repository": {
+      "uri": "https://github.com/cor277/AzureDevOpsWikiExtension"
+    },
+    "license": {
+      "uri": "https://github.com/cor277/AzureDevOpsWikiExtension/blob/main/LICENSE"
+    }
+  }
+}
