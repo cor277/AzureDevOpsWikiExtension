@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "wiki-comment-and-revision",
   "publisher": "DynamicsConsulting",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "name": "Wiki Review – Comments & Revisions",
   "description": "Comment on Azure DevOps Wiki pages and propose revisions (track changes) that reviewers approve before they are applied.",
   "public": false,
@@ -49,10 +49,7 @@
       "properties": {
         "name": "Wiki Review",
         "uri": "dist/hub/hub.html",
-        "icon": {
-          "light": "static/logo.png",
-          "dark": "static/logo.png"
-        }
+        "iconName": "Comment"
       }
     }
   ],
