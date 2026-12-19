@@ -130,6 +130,11 @@ const en = {
 
   // board integration (UI)
   workItem: "Work item",
+  wiTaskLink: "Task",
+  wiParentLink: "Page work item",
+  wiCreating: "Work item being created…",
+  wiNotCreated: "Work item not created",
+  wiNone: "No work item",
   wiSyncError: "Board sync failed: {error}. It will be retried the next time the page is opened.",
   wiSyncErrorShort: "Board sync problem",
   settingsGeneral: "Approvals",
@@ -297,6 +302,11 @@ const it: Record<StringKey, string> = {
   pageNotFound: "Pagina non trovata: {path}",
 
   workItem: "Work item",
+  wiTaskLink: "Task",
+  wiParentLink: "Work item della pagina",
+  wiCreating: "Work item in creazione…",
+  wiNotCreated: "Work item non creato",
+  wiNone: "Nessun work item",
   wiSyncError: "Sincronizzazione con la board non riuscita: {error}. Verrà ritentata alla prossima apertura della pagina.",
   wiSyncErrorShort: "Problema di sincronizzazione con la board",
   settingsGeneral: "Approvazioni",

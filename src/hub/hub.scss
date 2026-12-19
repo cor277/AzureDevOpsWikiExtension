@@ -182,3 +182,10 @@ select:focus, input:focus, textarea:focus { outline: 2px solid rgba(var(--palett
   margin: 0 0 12px; padding: 8px 12px; font-size: 13px; }
 .wr-pill-accepted { background: rgba(135, 100, 184, .15); color: #6b4fa0; }
 .wr-section { font-size: 14px; font-weight: 600; margin: 18px 0 0; padding-top: 10px; border-top: 1px solid $border; &:first-child { border-top: 0; margin-top: 4px; } }
+.wr-wi-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; padding: 4px 8px; border-radius: 3px;
+  background: var(--palette-black-alpha-4, rgba(0, 0, 0, .04));
+  a { color: rgba(var(--palette-primary, 0, 120, 212), 1); text-decoration: none; font-weight: 600; &:hover { text-decoration: underline; } } }
+.wr-wi-icon { color: #009ccc; }
+.wr-wi-sep { color: var(--text-secondary-color, #666); }
+.wr-wi-pending { color: var(--text-secondary-color, #666); font-style: italic; }
+.wr-wi-error-text { flex-basis: 100%; color: #8a5300; }

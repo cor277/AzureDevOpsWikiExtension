@@ -5,7 +5,7 @@ import { Avatar } from "./Avatar";
 import { ReplyThread } from "./ReplyThread";
 import { timeAgo } from "./util";
 import { t } from "../i18n";
-import { WorkItemBadge } from "./WorkItemBadge";
+import { WorkItemLinks } from "./WorkItemBadge";
 
 export interface CommentsPanelProps {
   comments: CommentThread[];
@@ -21,7 +21,8 @@ export interface CommentsPanelProps {
   /** Comments whose quoted text is no longer in the page. */
   orphanIds: string[];
   syncErrors: Record<string, string>;
-  onOpenWorkItem: (id: number) => void;
+  boardEnabled: boolean;
+  workItemHref: (id: number) => string;
 }
 
 export function CommentsPanel(props: CommentsPanelProps) {
@@ -106,12 +107,19 @@ export function CommentsPanel(props: CommentsPanelProps) {
             <div className="wr-reply-body">
               <div className="wr-meta">
                 <strong>{c.author.name}</strong> · {timeAgo(c.createdAt)}
-                <WorkItemBadge id={c.workItemId} error={props.syncErrors[c.id]} onOpen={props.onOpenWorkItem} />
                 {c.status === "resolved" && <span className="wr-pill wr-pill-ok">{t("resolved")}</span>}
               </div>
               <div className="wr-text">{c.text}</div>
             </div>
           </div>
+          <WorkItemLinks
+            enabled={props.boardEnabled}
+            open={c.status === "active"}
+            workItemId={c.workItemId}
+            pbiId={c.pbiId}
+            error={props.syncErrors[c.id]}
+            href={props.workItemHref}
+          />
           <ReplyThread replies={c.replies} onReply={c.status === "active" ? t => props.onReply(c, t) : undefined} />
           <div className="wr-actions" onClick={e => e.stopPropagation()}>
             <Button

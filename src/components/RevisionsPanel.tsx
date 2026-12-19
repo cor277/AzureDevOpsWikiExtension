@@ -7,7 +7,7 @@ import { DiffView } from "./DiffView";
 import { ReplyThread } from "./ReplyThread";
 import { timeAgo } from "./util";
 import { StringKey, t } from "../i18n";
-import { WorkItemBadge } from "./WorkItemBadge";
+import { WorkItemLinks } from "./WorkItemBadge";
 
 const STATUS_KEY: Record<RevisionStatus, StringKey> = {
   pending: "statusPending",
@@ -34,7 +34,8 @@ export interface RevisionsPanelProps {
   /** Generated page: approved revisions are accepted, never applied. */
   generated: boolean;
   syncErrors: Record<string, string>;
-  onOpenWorkItem: (id: number) => void;
+  boardEnabled: boolean;
+  workItemHref: (id: number) => string;
 }
 
 export function RevisionsPanel(props: RevisionsPanelProps) {
@@ -95,7 +96,6 @@ function RevisionCard(props: RevisionsPanelProps & { revision: Revision; selecte
     >
       <div className="wr-rev-head">
         <span className="wr-rev-title">{r.title}</span>
-        <WorkItemBadge id={r.workItemId} error={props.syncErrors[r.id]} onOpen={props.onOpenWorkItem} />
         <span className={`wr-pill wr-pill-${r.status}${r.recepita ? " wr-pill-applied" : ""}`}>
           {r.status === "applied" && r.recepita ? t("statusRecepita") : statusLabel(r.status)}
         </span>
@@ -171,6 +171,14 @@ function RevisionCard(props: RevisionsPanelProps & { revision: Revision; selecte
         </div>
       )}
 
+      <WorkItemLinks
+        enabled={props.boardEnabled}
+        open={isOpen(r)}
+        workItemId={r.workItemId}
+        pbiId={r.pbiId}
+        error={props.syncErrors[r.id]}
+        href={props.workItemHref}
+      />
       <ReplyThread replies={r.replies} onReply={t => props.onReply(r, t)} placeholder={t("commentRevision")} />
     </div>
   );

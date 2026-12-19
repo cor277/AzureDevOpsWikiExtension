@@ -6,7 +6,6 @@ import { Spinner, SpinnerSize } from "azure-devops-ui/Spinner";
 
 import { CommentThread, PageKey, ReviewSettings, Revision, DEFAULT_SETTINGS, isGeneratedPage } from "../services/models";
 import { WikiInfo, baseUrl, flattenTree, getPage, getPageTree, isProjectAdmin, listWikis, loadRepoFile } from "../services/wikiService";
-import { workItemUrl } from "../services/workItemService";
 import { SyncContext, closeForDeletion, syncPage } from "../services/workItemSync";
 import * as store from "../services/reviewStore";
 import { applyRevision, isApproved, occurrenceIndexes } from "../services/revisionLogic";
@@ -164,6 +163,7 @@ export function App() {
     if (!syncCtx || !key) return;
     try {
       const res = await syncPage(syncCtx, key, opts);
+      if (Object.keys(res.errors).length) console.warn("[WikiReview] board sync", res.errors);
       setSyncErrors(prev => {
         const next = opts.onlyId ? { ...prev } : {};
         if (opts.onlyId) delete next[opts.onlyId];
@@ -183,10 +183,12 @@ export function App() {
   };
   const currentPath = React.useRef<string>();
 
-  const openWorkItem = async (id: number) => {
-    if (!project) return;
-    (await navService()).openNewWindow(await workItemUrl(project.name, id), "");
-  };
+  // organization URL, to build plain work item links
+  const [orgUrl, setOrgUrl] = React.useState("");
+  React.useEffect(() => {
+    baseUrl().then(setOrgUrl).catch(() => undefined);
+  }, []);
+  const workItemHref = (id: number) => (orgUrl && project ? `${orgUrl}${encodeURIComponent(project.name)}/_workitems/edit/${id}` : "");
 
   const openPage = async (path: string, thread?: string) => {
     if (!project || !wiki) return;
@@ -623,9 +625,7 @@ export function App() {
               <h2>{page.path.split("/").pop()}</h2>
               <div className="wr-spacer" />
               {syncErrors.page && (
-                <span className="wr-wi-error" title={t("wiSyncError", { error: syncErrors.page })}>
-                  ⚠ {t("wiSyncErrorShort")}
-                </span>
+                <span className="wr-wi-error-text">⚠ {t("wiSyncError", { error: syncErrors.page })}</span>
               )}
             </div>
           )}
@@ -677,7 +677,8 @@ export function App() {
               onDelete={deleteComment}
               orphanIds={orphanIds}
               syncErrors={syncErrors}
-              onOpenWorkItem={openWorkItem}
+              boardEnabled={settings.workItems.enabled}
+              workItemHref={workItemHref}
             />
           ) : (
             <RevisionsPanel
@@ -693,7 +694,8 @@ export function App() {
               onReply={replyRevision}
               generated={generated}
               syncErrors={syncErrors}
-              onOpenWorkItem={openWorkItem}
+              boardEnabled={settings.workItems.enabled}
+              workItemHref={workItemHref}
             />
           )}
         </aside>
