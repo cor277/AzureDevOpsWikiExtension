@@ -5,6 +5,7 @@ import { Avatar } from "./Avatar";
 import { ReplyThread } from "./ReplyThread";
 import { timeAgo } from "./util";
 import { t } from "../i18n";
+import { WorkItemBadge } from "./WorkItemBadge";
 
 export interface CommentsPanelProps {
   comments: CommentThread[];
@@ -17,6 +18,10 @@ export interface CommentsPanelProps {
   onReply: (c: CommentThread, text: string) => Promise<void>;
   onToggleResolve: (c: CommentThread) => Promise<void>;
   onDelete: (c: CommentThread) => Promise<void>;
+  /** Comments whose quoted text is no longer in the page. */
+  orphanIds: string[];
+  syncErrors: Record<string, string>;
+  onOpenWorkItem: (id: number) => void;
 }
 
 export function CommentsPanel(props: CommentsPanelProps) {
@@ -26,6 +31,11 @@ export function CommentsPanel(props: CommentsPanelProps) {
   const composing = props.draftQuote !== undefined;
 
   const list = props.comments.filter(c => filter === "all" || c.status === filter);
+
+  // a deep link / click may select a comment hidden by the filter
+  React.useEffect(() => {
+    if (props.selectedId && props.comments.some(c => c.id === props.selectedId) && !list.some(c => c.id === props.selectedId)) setFilter("all");
+  }, [props.selectedId, props.comments]);
 
   const create = async () => {
     if (!text.trim()) return;
@@ -78,14 +88,25 @@ export function CommentsPanel(props: CommentsPanelProps) {
         <div
           key={c.id}
           className={"wr-card" + (c.id === props.selectedId ? " wr-card-selected" : "") + (c.status === "resolved" ? " wr-card-resolved" : "")}
+          data-card={c.id}
           onClick={() => props.onSelect(c.id)}
         >
-          {c.quote ? <blockquote className="wr-quote">{c.quote}</blockquote> : <div className="wr-quote-page">{t("wholePageComment")}</div>}
+          {c.quote && c.status === "active" && props.orphanIds.includes(c.id) && (
+            <div className="wr-orphan" title={t("quoteMissingHint")}>
+              {t("quoteMissing")}
+            </div>
+          )}
+          {c.quote ? (
+            <blockquote className={"wr-quote" + (props.orphanIds.includes(c.id) ? " wr-quote-orphan" : "")}>{c.quote}</blockquote>
+          ) : (
+            <div className="wr-quote-page">{t("wholePageComment")}</div>
+          )}
           <div className="wr-reply">
             <Avatar user={c.author} />
             <div className="wr-reply-body">
               <div className="wr-meta">
                 <strong>{c.author.name}</strong> · {timeAgo(c.createdAt)}
+                <WorkItemBadge id={c.workItemId} error={props.syncErrors[c.id]} onOpen={props.onOpenWorkItem} />
                 {c.status === "resolved" && <span className="wr-pill wr-pill-ok">{t("resolved")}</span>}
               </div>
               <div className="wr-text">{c.text}</div>

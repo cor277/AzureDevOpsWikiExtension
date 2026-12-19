@@ -171,3 +171,14 @@ select:focus, input:focus, textarea:focus { outline: 2px solid rgba(var(--palett
 .wr-markdown { overflow-wrap: anywhere; table { display: block; overflow-x: auto; max-width: 100%; } }
 @media (max-width: 1400px) { .wr-nav { width: 210px; } .wr-side { width: 320px; } .wr-main { padding: 12px 20px 48px; } }
 @media (max-width: 1100px) { .wr-nav { width: 170px; } .wr-side { width: 280px; } }
+
+/* board integration, generated pages, orphan comments */
+.wr-wi { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: 12px; }
+.wr-rev-head .wr-wi { margin-left: auto; }
+.wr-wi-error { color: #c87d0a; cursor: help; }
+.wr-orphan { font-size: 12px; font-weight: 600; color: #8a5300; background: rgba(255, 185, 0, .15); border-radius: 3px; padding: 2px 6px; align-self: flex-start; }
+.wr-quote-orphan { border-left-color: #b0b0b0; text-decoration: line-through; text-decoration-color: rgba(0, 0, 0, .25); }
+.wr-banner-generated { background: rgba(var(--palette-primary, 0, 120, 212), .08); color: inherit; border-left: 3px solid rgba(var(--palette-primary, 0, 120, 212), 1);
+  margin: 0 0 12px; padding: 8px 12px; font-size: 13px; }
+.wr-pill-accepted { background: rgba(135, 100, 184, .15); color: #6b4fa0; }
+.wr-section { font-size: 14px; font-weight: 600; margin: 18px 0 0; padding-top: 10px; border-top: 1px solid $border; &:first-child { border-top: 0; margin-top: 4px; } }

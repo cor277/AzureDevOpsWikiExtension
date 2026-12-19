@@ -1,11 +1,13 @@
 import * as React from "react";
 import * as SDK from "azure-devops-extension-sdk";
-import { CommonServiceIds, IProjectPageService } from "azure-devops-extension-api";
+import { CommonServiceIds, IHostNavigationService, IProjectPageService } from "azure-devops-extension-api";
 import { Button } from "azure-devops-ui/Button";
 import { Spinner, SpinnerSize } from "azure-devops-ui/Spinner";
 
-import { CommentThread, PageKey, ReviewSettings, Revision, DEFAULT_SETTINGS } from "../services/models";
-import { WikiInfo, flattenTree, getPage, getPageTree, isProjectAdmin, listWikis, loadRepoFile } from "../services/wikiService";
+import { CommentThread, PageKey, ReviewSettings, Revision, DEFAULT_SETTINGS, isGeneratedPage } from "../services/models";
+import { WikiInfo, baseUrl, flattenTree, getPage, getPageTree, isProjectAdmin, listWikis, loadRepoFile } from "../services/wikiService";
+import { workItemUrl } from "../services/workItemService";
+import { SyncContext, closeForDeletion, syncPage } from "../services/workItemSync";
 import * as store from "../services/reviewStore";
 import { applyRevision, isApproved, occurrenceIndexes } from "../services/revisionLogic";
 import { applyTrackChanges, highlightQuote, renderMarkdown } from "../components/markdown";
@@ -30,6 +32,26 @@ interface SelectionPopup {
 
 type Dialog = { kind: "suggest"; selection: string; occurrence: number } | { kind: "settings" } | undefined;
 
+/** Deep link parameters of the hub URL: ?wiki=<id or name>&path=<page path>&thread=<comment / revision id>. */
+interface DeepLink {
+  wiki?: string;
+  path?: string;
+  thread?: string;
+}
+
+const HUB_CONTRIBUTION = "wiki-review-hub";
+
+/** URL of the hub opening a page (and optionally a thread). */
+export async function hubLink(projectName: string, wikiId: string, path: string, thread?: string): Promise<string> {
+  const ext = SDK.getExtensionContext();
+  const q = `wiki=${encodeURIComponent(wikiId)}&path=${encodeURIComponent(path)}` + (thread ? `&thread=${encodeURIComponent(thread)}` : "");
+  return `${await baseUrl()}${encodeURIComponent(projectName)}/_apps/hub/${ext.publisherId}.${ext.extensionId}.${HUB_CONTRIBUTION}?${q}`;
+}
+
+async function navService() {
+  return SDK.getService<IHostNavigationService>(CommonServiceIds.HostNavigationService);
+}
+
 export function App() {
   const me = React.useMemo(() => store.currentUser(), []);
   const [project, setProject] = React.useState<{ id: string; name: string }>();
@@ -53,6 +75,9 @@ export function App() {
   const [selectedRevision, setSelectedRevision] = React.useState<string>();
   const [error, setError] = React.useState<string>();
   const [info, setInfo] = React.useState<string>();
+  const [syncErrors, setSyncErrors] = React.useState<Record<string, string>>({});
+  const [orphanIds, setOrphanIds] = React.useState<string[]>([]);
+  const deepLink = React.useRef<DeepLink>();
 
   const contentRef = React.useRef<HTMLDivElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
@@ -70,13 +95,21 @@ export function App() {
       const svc = await SDK.getService<IProjectPageService>(CommonServiceIds.ProjectPageService);
       const p = await svc.getProject();
       if (!p) throw new Error(t("projectNotFound"));
+      const params = await (await navService()).getQueryParams().catch(() => ({} as Record<string, string>));
+      if (params.path || params.thread) deepLink.current = { wiki: params.wiki, path: params.path, thread: params.thread };
       setProject({ id: p.id, name: p.name });
       const [ws, st, admin] = await Promise.all([listWikis(p.id), store.getSettings(p.id), isProjectAdmin(p.id)]);
       setSettings(st);
       setIsAdmin(admin);
       setWikis(ws);
+      const linked = deepLink.current?.wiki?.toLowerCase();
       const remembered = localStorage.getItem(`wr-wiki-${p.id}`);
-      setWiki(ws.find(w => w.id === remembered) || ws.find(w => w.type === "projectWiki") || ws[0]);
+      setWiki(
+        (linked && ws.find(w => w.id.toLowerCase() === linked || w.name.toLowerCase() === linked)) ||
+          ws.find(w => w.id === remembered) ||
+          ws.find(w => w.type === "projectWiki") ||
+          ws[0]
+      );
     })().catch(report);
   }, []);
 
@@ -89,9 +122,14 @@ export function App() {
       .then(tree => {
         const flat = flattenTree(tree);
         setPages(flat);
+        const link = deepLink.current;
+        deepLink.current = undefined;
+        const norm = (x: string) => x.toLowerCase().replace(/\/+$/, "");
+        const linked = link && link.path ? flat.find(p => norm(p.path) === norm(link.path!)) : undefined;
+        if (link && link.path && !linked) setError(t("pageNotFound", { path: link.path }));
         const remembered = localStorage.getItem(`wr-page-${wiki.id}`);
-        const first = flat.find(p => p.path === remembered) || flat[0];
-        if (first) openPage(first.path);
+        const first = linked || flat.find(p => p.path === remembered) || flat[0];
+        if (first) openPage(first.path, linked ? link!.thread : undefined);
       })
       .catch(report);
     refreshCounts();
@@ -104,7 +142,7 @@ export function App() {
       const map: Record<string, { c: number; r: number }> = {};
       const get = (p: string) => (map[p] = map[p] || { c: 0, r: 0 });
       cs.filter(c => c.wikiId === wiki.id && c.status === "active").forEach(c => get(c.path).c++);
-      rs.filter(r => r.wikiId === wiki.id && r.status === "pending").forEach(r => get(r.path).r++);
+      rs.filter(r => r.wikiId === wiki.id && (r.status === "pending" || r.status === "accepted")).forEach(r => get(r.path).r++);
       setCounts(map);
     } catch (e) {
       report(e);
@@ -112,8 +150,47 @@ export function App() {
   }, [project, wiki]);
 
   // ---- page --------------------------------------------------------------------
-  const openPage = async (path: string) => {
+  // ---- board sync ------------------------------------------------------------------
+  const syncCtx = React.useMemo<SyncContext | undefined>(
+    () =>
+      project && wiki && settings.workItems.enabled
+        ? { project, wiki, settings, me, link: (path, itemId) => hubLink(project.name, wiki.id, path, itemId) }
+        : undefined,
+    [project, wiki, settings]
+  );
+
+  /** Mirrors the page's comments / revisions to the board in the background. */
+  const runSync = async (key: PageKey | undefined, opts: { onlyId?: string; withImport?: boolean } = {}) => {
+    if (!syncCtx || !key) return;
+    try {
+      const res = await syncPage(syncCtx, key, opts);
+      setSyncErrors(prev => {
+        const next = opts.onlyId ? { ...prev } : {};
+        if (opts.onlyId) delete next[opts.onlyId];
+        delete next.page;
+        return { ...next, ...res.errors };
+      });
+      if (res.changed && currentPath.current === key.path) {
+        const [cs, rs] = await Promise.all([store.getComments(key), store.getRevisions(key)]);
+        if (currentPath.current === key.path) {
+          setComments(cs);
+          setRevisions(rs);
+        }
+      }
+    } catch (e: any) {
+      setSyncErrors(prev => ({ ...prev, page: e && e.message ? e.message : String(e) }));
+    }
+  };
+  const currentPath = React.useRef<string>();
+
+  const openWorkItem = async (id: number) => {
+    if (!project) return;
+    (await navService()).openNewWindow(await workItemUrl(project.name, id), "");
+  };
+
+  const openPage = async (path: string, thread?: string) => {
     if (!project || !wiki) return;
+    currentPath.current = path;
     setLoadingPage(true);
     setPopup(undefined);
     setDraftQuote(undefined);
@@ -126,7 +203,21 @@ export function App() {
       setPage({ path: p.path || path, content: p.content, eTag: p.eTag });
       setComments(cs);
       setRevisions(rs);
+      setSyncErrors({});
       scrollRef.current?.scrollTo(0, 0);
+      if (thread) {
+        if (cs.some(c => c.id === thread)) {
+          setTab("comments");
+          setSelectedComment(thread);
+        } else if (rs.some(r => r.id === thread)) {
+          setTab("revisions");
+          setSelectedRevision(thread);
+        } else setError(t("threadNotFound"));
+      }
+      navService()
+        .then(n => n.setQueryParams({ wiki: wiki.id, path: p.path || path, thread: thread || "" }))
+        .catch(() => undefined);
+      runSync(key, { withImport: true });
     } catch (e) {
       report(e);
     } finally {
@@ -148,7 +239,7 @@ export function App() {
   };
 
   // ---- rendering + highlights -------------------------------------------------------
-  const pendingRevisions = revisions.filter(r => r.status === "pending");
+  const pendingRevisions = revisions.filter(r => r.status === "pending" || r.status === "accepted");
   const html = React.useMemo(() => {
     if (!page) return "";
     const src = showChanges ? applyTrackChanges(page.content, pendingRevisions) : page.content;
@@ -159,9 +250,11 @@ export function App() {
     const el = contentRef.current;
     if (!el) return;
     el.innerHTML = html;
-    comments
+    const missing = comments
       .filter(c => c.status === "active" && c.quote)
-      .forEach(c => highlightQuote(el, c.quote, "wr-mark" + (c.id === selectedComment ? " wr-mark-selected" : ""), c.id));
+      .filter(c => !highlightQuote(el, c.quote, "wr-mark" + (c.id === selectedComment ? " wr-mark-selected" : ""), c.id))
+      .map(c => c.id);
+    if (!loadingPage && page) setOrphanIds(prev => (prev.join() === missing.join() ? prev : missing));
     if (draftQuote) highlightQuote(el, draftQuote, "wr-mark wr-mark-draft", "draft");
     el.querySelectorAll<HTMLElement>("[data-rev]").forEach(n => n.classList.toggle("wr-rev-selected", n.dataset.rev === selectedRevision));
     // images stored in the wiki repository need authentication
@@ -174,6 +267,14 @@ export function App() {
       });
     }
   }, [html, comments, selectedComment, selectedRevision, draftQuote, loadingPage]);
+
+  // scroll the selected card into view (e.g. opened from a deep link)
+  React.useEffect(() => {
+    const id = selectedComment || selectedRevision;
+    if (!id) return;
+    const timer = window.setTimeout(() => document.querySelector(`[data-card="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 50);
+    return () => window.clearTimeout(timer);
+  }, [selectedComment, selectedRevision, tab]);
 
   // scroll to the selected comment's highlight
   React.useEffect(() => {
@@ -272,6 +373,7 @@ export function App() {
       setDraftQuote(undefined);
       await reloadReviewData();
       setSelectedComment(c.id);
+      runSync(key, { onlyId: c.id });
     } catch (e) {
       report(e);
     }
@@ -284,6 +386,7 @@ export function App() {
         replies: [...d.replies, { id: store.newId(), author: me, text, createdAt: new Date().toISOString() }]
       }));
       await reloadReviewData();
+      runSync(pageKey(), { onlyId: c.id });
     } catch (e) {
       report(e);
     }
@@ -297,6 +400,7 @@ export function App() {
           : { ...d, status: "active", resolvedBy: undefined, resolvedAt: undefined }
       );
       await reloadReviewData();
+      runSync(pageKey(), { onlyId: c.id });
     } catch (e) {
       report(e);
     }
@@ -304,8 +408,10 @@ export function App() {
 
   const deleteComment = async (c: CommentThread) => {
     try {
+      if (syncCtx) await closeForDeletion(syncCtx, c).catch(e => console.warn("[WikiReview] board sync", e));
       await store.deleteComment(c);
       await reloadReviewData();
+      runSync(pageKey(), { onlyId: c.id });
     } catch (e) {
       report(e);
     }
@@ -335,6 +441,7 @@ export function App() {
     await reloadReviewData();
     setSelectedRevision(r.id);
     setInfo(t("revisionSubmitted"));
+    runSync(key, { onlyId: r.id });
   };
 
   const submitSuggestion = async (s: SuggestResult) => {
@@ -345,12 +452,24 @@ export function App() {
     }
   };
 
+  const generated = !!page && isGeneratedPage(settings, page.path);
+
   const doApply = async (r: Revision) => {
     if (!wiki) return;
-    const result = await applyRevision(r, wiki);
-    if (result.status === "applied") setInfo(t("revisionApplied", { title: r.title }));
-    else setError(result.statusMessage || t("cannotApply"));
-    await reloadReviewData(true);
+    if (isGeneratedPage(settings, r.path)) {
+      // generated page: never written, the change waits to be carried into the model
+      await store.mutateRevision(r.projectId, r.id, d =>
+        d.status === "pending" ? { ...d, status: "accepted", acceptedBy: me, acceptedAt: new Date().toISOString() } : d
+      );
+      setInfo(t("revisionAccepted", { title: r.title }));
+      await reloadReviewData();
+    } else {
+      const result = await applyRevision(r, wiki);
+      if (result.status === "applied") setInfo(t("revisionApplied", { title: r.title }));
+      else setError(result.statusMessage || t("cannotApply"));
+      await reloadReviewData(true);
+    }
+    runSync(pageKey(), { onlyId: r.id });
   };
 
   const vote = async (r: Revision, v: "approved" | "rejected" | undefined) => {
@@ -360,7 +479,8 @@ export function App() {
         if (v) votes.push({ user: me, vote: v, at: new Date().toISOString() });
         return { ...d, votes };
       });
-      if (v === "approved" && settings.autoApply && updated.status === "pending" && isApproved(updated, settings)) {
+      const generatedPage = isGeneratedPage(settings, updated.path);
+      if (v === "approved" && (settings.autoApply || generatedPage) && updated.status === "pending" && isApproved(updated, settings)) {
         await doApply(updated);
       } else {
         await reloadReviewData();
@@ -382,6 +502,7 @@ export function App() {
     try {
       await store.mutateRevision(r.projectId, r.id, d => ({ ...d, status, closedBy: me, closedAt: new Date().toISOString() }));
       await reloadReviewData();
+      runSync(pageKey(), { onlyId: r.id });
     } catch (e) {
       report(e);
     }
@@ -394,6 +515,7 @@ export function App() {
         replies: [...d.replies, { id: store.newId(), author: me, text, createdAt: new Date().toISOString() }]
       }));
       await reloadReviewData();
+      runSync(pageKey(), { onlyId: r.id });
     } catch (e) {
       report(e);
     }
@@ -500,8 +622,14 @@ export function App() {
             <div className="wr-page-head">
               <h2>{page.path.split("/").pop()}</h2>
               <div className="wr-spacer" />
+              {syncErrors.page && (
+                <span className="wr-wi-error" title={t("wiSyncError", { error: syncErrors.page })}>
+                  ⚠ {t("wiSyncErrorShort")}
+                </span>
+              )}
             </div>
           )}
+          {!loadingPage && page && generated && <div className="wr-banner-generated">{t("generatedBanner")}</div>}
           {/* always mounted: the content is written into it by a layout effect */}
           <article
             className="wr-markdown"
@@ -547,6 +675,9 @@ export function App() {
               onReply={replyComment}
               onToggleResolve={toggleResolve}
               onDelete={deleteComment}
+              orphanIds={orphanIds}
+              syncErrors={syncErrors}
+              onOpenWorkItem={openWorkItem}
             />
           ) : (
             <RevisionsPanel
@@ -560,6 +691,9 @@ export function App() {
               onWithdraw={r => closeRevision(r, "withdrawn")}
               onCloseRejected={r => closeRevision(r, "rejected")}
               onReply={replyRevision}
+              generated={generated}
+              syncErrors={syncErrors}
+              onOpenWorkItem={openWorkItem}
             />
           )}
         </aside>

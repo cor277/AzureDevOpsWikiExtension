@@ -16,7 +16,7 @@ function escapeHtml(s: string) {
 export function applyTrackChanges(source: string, revisions: Revision[]): string {
   let out = source;
   for (const r of revisions) {
-    if (r.status !== "pending" || r.type !== "replace" || !r.originalText) continue;
+    if ((r.status !== "pending" && r.status !== "accepted") || r.type !== "replace" || !r.originalText) continue;
     if (/\n\s*\n/.test(r.originalText) || /\n\s*\n/.test(r.proposedText || "")) continue;
     const found = locate(out, r);
     if (found.index === undefined) continue;

@@ -26,11 +26,13 @@ export interface WikiPageContent {
   content: string;
   eTag: string;
   remoteUrl?: string;
+  /** Path of the page's file in the wiki repository. */
+  gitItemPath?: string;
 }
 
 let baseUrlPromise: Promise<string> | undefined;
 
-async function baseUrl(): Promise<string> {
+export async function baseUrl(): Promise<string> {
   if (!baseUrlPromise) {
     baseUrlPromise = SDK.getService<ILocationService>(CommonServiceIds.LocationService)
       .then(svc => svc.getServiceLocation())
@@ -39,7 +41,7 @@ async function baseUrl(): Promise<string> {
   return baseUrlPromise;
 }
 
-async function request(url: string, init: RequestInit = {}): Promise<Response> {
+export async function request(url: string, init: RequestInit = {}): Promise<Response> {
   const token = await SDK.getAccessToken();
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${token}`);
@@ -93,8 +95,21 @@ export async function getPage(projectId: string, wiki: WikiInfo, path: string): 
     path: json.path,
     content: json.content || "",
     eTag: res.headers.get("ETag") || "",
-    remoteUrl: json.remoteUrl
+    remoteUrl: json.remoteUrl,
+    gitItemPath: json.gitItemPath
   };
+}
+
+/** E-mail (or account name) of the author of the last commit that changed the page file. */
+export async function lastPageAuthor(projectId: string, wiki: WikiInfo, gitItemPath: string): Promise<string | undefined> {
+  if (!wiki.repositoryId || !gitItemPath) return undefined;
+  const version = wiki.version ? `&searchCriteria.itemVersion.version=${encodeURIComponent(wiki.version)}` : "";
+  const res = await request(
+    `${await baseUrl()}${projectId}/_apis/git/repositories/${wiki.repositoryId}/commits?searchCriteria.itemPath=${encodeURIComponent(gitItemPath)}&searchCriteria.$top=1${version}&${API}`
+  );
+  const json = await res.json();
+  const c = json.value && json.value[0];
+  return c && c.author ? c.author.email || undefined : undefined;
 }
 
 /** Updates the page. Throws with status 412 if the page changed since eTag was read. */

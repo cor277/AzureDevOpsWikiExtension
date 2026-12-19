@@ -14,6 +14,15 @@ that the team approves before they are applied to the page.
   the author. A single rejection blocks the revision.
 - **Conflict safety** – revisions are applied with optimistic concurrency: if the page changed meanwhile,
   the revision is marked *conflict* instead of overwriting someone else's work.
+- **Board integration (optional)** – every comment and revision becomes a Task under a per-page work item
+  ("Work on wiki page: …"), assigned to the page owner. Messages are copied to the work item with @mentions, so
+  Azure DevOps sends the e-mail notifications; resolving, approving, rejecting or withdrawing closes the Task.
+- **Generated pages** – for pages produced by a script, approved revisions are never written to the wiki: they
+  become *Accepted* until the change is carried into the source model.
+- **Direct links** – `…/_apps/hub/<publisher>.<extension>.wiki-review-hub?path=/Some/Page&thread=<id>` opens a page
+  and a comment or revision.
+- **Lost anchors** – when the commented text is no longer in the page, the comment is flagged
+  *Text no longer in the page* and keeps showing the original quote.
 - **Per-page badges** – the page list shows how many active comments and pending revisions each page has.
 - **English and Italian UI** – the language follows each user's Azure DevOps profile
   (*User settings → Time and Locale → Language*): Italian profiles get the Italian UI, everyone else English.
@@ -39,6 +48,37 @@ that the team approves before they are applied to the page.
 | Required approvals | 1 |
 | Author can approve own revision | No |
 | Apply automatically once approved | Yes |
+| Generated pages (path prefixes) | none |
+| Board integration | Off |
+
+### Board integration
+
+When enabled (*Settings → Board integration*):
+
+- The first comment or revision on a page creates a parent work item *Work on wiki page: &lt;page&gt;*. The type is
+  automatic (Product Backlog Item, User Story, Requirement or Issue, depending on the process) or configurable.
+- Each comment / revision creates a child *Task* titled *Comment #n · &lt;page&gt;* or *Revision #n · &lt;page&gt;*.
+- **Owner** of a page, who gets the Tasks: the most specific *path prefix → owner* rule, otherwise the default
+  owner, otherwise the author of the page's last commit.
+- Area path and iteration: configurable; by default the team's default area and current sprint.
+- Every message in the hub is copied as a work item comment mentioning its author and the owner. Optionally,
+  comments written directly on the work item are imported into the thread.
+- Resolving a comment, or approving / rejecting / withdrawing a revision, closes the Task with a note; reopening a
+  comment reopens it. The parent closes when all its Tasks are closed and reopens when a new one arrives.
+- **Confidentiality:** titles and fields of work items contain only the page, the type and the number (plus a
+  link and a quote of the page text truncated to 80 characters). The text of comments is only copied into work
+  item comments.
+- If a work item cannot be created (permissions, missing type…), the comment is saved anyway, a ⚠ marks it and the
+  sync is retried the next time the page is opened.
+
+### Data fields for external tools
+
+Comments and revisions live in the extension data collections `comments-<projectId>` and `revisions-<projectId>`;
+per-page data in `pages-<projectId>`. Fields added by the board integration: `workItemId`, `pbiId`, `number`,
+`wiCommentId`, `wiSyncedStatus`, `replies[].wiCommentId` (and the page document's `pbiId`, `seq`). Revision status
+`accepted` (with `acceptedBy` / `acceptedAt`) marks an approved change on a generated page; an external tool sets
+`status: "applied"` and `recepita: <ISO date>` once it is incorporated. Unknown fields are preserved on update.
+Work item comments containing `[Wiki Review]` are never imported into threads.
 
 ## Permissions
 
@@ -47,7 +87,8 @@ that the team approves before they are applied to the page.
 | Scope | Why |
 |---|---|
 | **Wiki (read & write)** – `vso.wiki_write` | List wikis, read pages and, when a revision is approved, write the change to the page. |
-| **Code (read)** – `vso.code` | Wiki images are stored in the wiki's Git repository (`/.attachments`); without this scope images in pages would not load. The extension never writes code. |
+| **Code (read)** – `vso.code` | Wiki images are stored in the wiki's Git repository (`/.attachments`); without this scope images in pages would not load. Also used to find the last author of a page (board integration). The extension never writes code. |
+| **Work items (read & write)** – `vso.work_write` | Board integration: create, update, comment on, close and reopen the work items of comments and revisions; read team area and current sprint. Not used while the board integration is off. |
 
 Scopes are an upper bound, not extra rights: the extension always acts with the permissions of the signed-in
 user. A user who cannot edit the wiki cannot edit it through this extension either.
@@ -69,6 +110,10 @@ user. A user who cannot edit the wiki cannot edit it through this extension eith
 - **What is stored:** comments, replies, proposed changes, votes and per-project settings, together with the
   author's Azure DevOps display name, user ID and timestamps. They are kept in the Azure DevOps
   *Extension Data Service* of your organization, separated per project.
+- **Board integration (off by default):** when an administrator enables it, comments and replies are copied as
+  comments of work items in the same project, visible to everyone who can see the board. Work item titles and
+  fields contain only the page, the type and the number, a link and a quote of the page text truncated to
+  80 characters.
 - **What is not stored:** wiki content is never copied anywhere except the proposed text of a revision.
   No cookies, tracking or analytics.
 - **Deletion:** authors can delete their own comments. All extension data is managed by Azure DevOps and may be
