@@ -112,7 +112,9 @@ async function mutate<T extends { id: string }>(collection: string, id: string, 
       throw e;
     }
     try {
-      return await m.updateDocument(collection, next);
+      const saved = await m.updateDocument(collection, next);
+      // the host may return only part of the document: keep what was written, take the new etag
+      return { ...next, ...(saved || {}) } as T;
     } catch (e) {
       lastError = e;
     }

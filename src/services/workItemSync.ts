@@ -135,12 +135,16 @@ async function ensureParent(ctx: SyncContext, key: PageKey, warnings: string[]):
   let p = await store.getPageDoc(key);
   if (p.pbiId) return p;
   const at = new Date().toISOString();
+  let mine = false;
   p = await store.mutatePageDoc(key, d => {
+    mine = false;
     if (d.pbiId || claimFresh(d.wiClaim, ctx.me)) throw new SkipMutation();
+    mine = true;
     return { ...d, wiClaim: { by: ctx.me.id, at } };
   });
   if (p.pbiId) return p;
-  if (!p.wiClaim || p.wiClaim.by !== ctx.me.id || p.wiClaim.at !== at) throw new Error(t("wiBusy"));
+  if (!mine) throw new Error(t("wiBusy"));
+  log("creating parent work item", key.path);
   try {
     const type = await wit.resolveParentType(ctx.project.id, ctx.settings.workItems.parentType);
     const link = await ctx.link(key.path);
@@ -290,11 +294,24 @@ async function syncItem(ctx: SyncContext, item: Item, withImport: boolean, warni
   let changed = false;
   if (needsWork(item)) {
     const at = new Date().toISOString();
+    let mine = false;
+    let reason = "";
     const claimed = await mutateItem(item, d => {
-      if (!needsWork(d) || claimFresh(d.wiClaim, ctx.me)) throw new SkipMutation();
+      mine = false;
+      if (!needsWork(d)) {
+        reason = "already synchronized";
+        throw new SkipMutation();
+      }
+      if (claimFresh(d.wiClaim, ctx.me)) {
+        reason = "another user is synchronizing it";
+        throw new SkipMutation();
+      }
+      mine = true;
       return { ...d, wiClaim: { by: ctx.me.id, at } };
     });
-    if (claimed.wiClaim && claimed.wiClaim.by === ctx.me.id && claimed.wiClaim.at === at) {
+    if (!mine) log("skipped", item.id, reason);
+    if (mine) {
+      log("synchronizing", item.id, claimed.workItemId ? `task ${claimed.workItemId}` : "new task");
       try {
         let cur = claimed;
         if (!cur.workItemId) cur = await createTask(ctx, cur, warnings);
@@ -329,6 +346,10 @@ async function syncParent(ctx: SyncContext, key: PageKey, items: Item[]) {
 }
 
 const message = (e: any) => (e && e.message ? e.message : String(e));
+
+function log(...args: unknown[]) {
+  console.info("[WikiReview] board sync:", ...args);
+}
 
 /**
  * Synchronizes the items of a page (all of them, or only `onlyId`) and the page's parent work item.
