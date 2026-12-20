@@ -60,7 +60,8 @@ When enabled (*Settings → Board integration*):
 - Each comment / revision creates a child *Task* titled *Comment #n · &lt;page&gt;* or *Revision #n · &lt;page&gt;*.
 - **Owner** of a page, who gets the Tasks: the most specific *path prefix → owner* rule, otherwise the default
   owner, otherwise the author of the page's last commit.
-- Area path and iteration: configurable; by default the team's default area and current sprint.
+- Area path and iteration: configurable; by default the team's default area and the sprint containing today
+  (between sprints: the next one to start, so open work never lands in a finished sprint).
 - Every message in the hub is copied as a work item comment mentioning its author and the owner. Optionally,
   comments written directly on the work item are imported into the thread.
 - Resolving a comment, or approving / rejecting / withdrawing a revision, closes the Task with a note; reopening a

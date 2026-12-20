@@ -135,11 +135,45 @@ export async function teamDefaultArea(projectId: string, team: string): Promise<
   return json.field && json.field.referenceName === "System.AreaPath" ? json.defaultValue || "" : "";
 }
 
-/** Path of the team's current iteration ("" when there is none). */
+export interface IterationLite {
+  path: string;
+  startDate?: string;
+  finishDate?: string;
+}
+
+/**
+ * Picks the sprint for new work: the one containing today; otherwise (holiday gap, or the
+ * "current" sprint already finished) the next one to start; if there is none, the last one.
+ * Dates are compared as calendar days (YYYY-MM-DD), the finish day included.
+ */
+export function pickIteration(iterations: IterationLite[], today: string): string {
+  const day = (d?: string) => (d ? d.slice(0, 10) : "");
+  const dated = iterations.filter(i => day(i.startDate) && day(i.finishDate));
+  const current = dated.find(i => day(i.startDate) <= today && today <= day(i.finishDate));
+  if (current) return current.path;
+  const future = dated.filter(i => day(i.startDate) > today).sort((a, b) => day(a.startDate).localeCompare(day(b.startDate)));
+  if (future.length) return future[0].path;
+  const past = [...dated].sort((a, b) => day(b.finishDate).localeCompare(day(a.finishDate)));
+  if (past.length) return past[0].path;
+  return iterations.length ? iterations[iterations.length - 1].path : "";
+}
+
+function localToday(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** Path of the team's sprint for new work ("" when the team has no sprints). */
 export async function teamCurrentIteration(projectId: string, team: string): Promise<string> {
-  const res = await request(`${await baseUrl()}${projectId}/${teamSegment(team)}_apis/work/teamsettings/iterations?$timeframe=current&${API}`);
+  const res = await request(`${await baseUrl()}${projectId}/${teamSegment(team)}_apis/work/teamsettings/iterations?${API}`);
   const json = await res.json();
-  return json.value && json.value[0] ? json.value[0].path || "" : "";
+  const list: IterationLite[] = (json.value || []).map((i: any) => ({
+    path: i.path,
+    startDate: i.attributes && i.attributes.startDate,
+    finishDate: i.attributes && i.attributes.finishDate
+  }));
+  return pickIteration(list, localToday());
 }
 
 export async function getWorkItem(projectId: string, id: number): Promise<WorkItemLite> {
