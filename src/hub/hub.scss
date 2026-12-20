@@ -199,3 +199,10 @@ select:focus, input:focus, textarea:focus { outline: 2px solid rgba(var(--palett
 .wr-badge-reviewer { background: rgba(135, 100, 184, .18); color: #6b4fa0; }
 .wr-badge-late { background: rgba(196, 49, 75, .18); color: #c4314b; }
 .wr-badge-done { background: rgba(16, 124, 16, .15); color: #107c10; }
+
+/* resizable page list */
+.wr-nav { border-right: 0; }
+.wr-splitter { width: 5px; flex-shrink: 0; cursor: col-resize; border-left: 1px solid $border; margin-right: -4px; position: relative; z-index: 1;
+  &:hover { background: rgba(var(--palette-primary, 0, 120, 212), .25); } }
+body.wr-resizing { cursor: col-resize; user-select: none; }
+.wr-nav-parent { display: block; font-size: 11px; font-weight: 400; color: var(--text-secondary-color, #666); overflow: hidden; text-overflow: ellipsis; }

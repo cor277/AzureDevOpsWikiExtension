@@ -83,6 +83,32 @@ export function App() {
   const [pageDoc, setPageDoc] = React.useState<PageDoc>();
   const [roles, setRoles] = React.useState<PageRoles>();
   const [pageDocs, setPageDocs] = React.useState<Record<string, PageDoc>>({});
+  const [navWidth, setNavWidth] = React.useState<number | undefined>(() => {
+    const v = parseInt(localStorage.getItem("wr-nav-width") || "", 10);
+    return v > 0 ? v : undefined;
+  });
+
+  /** Drag the border of the page list to resize it (width remembered per browser). */
+  const startNavResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const nav = (e.currentTarget as HTMLElement).previousElementSibling as HTMLElement | null;
+    const startX = e.clientX;
+    const startW = nav ? nav.getBoundingClientRect().width : 260;
+    let last = startW;
+    const move = (ev: MouseEvent) => {
+      last = Math.min(700, Math.max(160, startW + ev.clientX - startX));
+      setNavWidth(last);
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      document.body.classList.remove("wr-resizing");
+      localStorage.setItem("wr-nav-width", String(Math.round(last)));
+    };
+    document.body.classList.add("wr-resizing");
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
 
   const contentRef = React.useRef<HTMLDivElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
@@ -358,6 +384,16 @@ export function App() {
       e.preventDefault();
       if (/^(https?:|mailto:)/i.test(href)) {
         window.open(href, "_blank", "noopener");
+      } else if (/(^|\/)\.attachments\//i.test(href) && project && wiki) {
+        // wiki attachment (e.g. the SVG of a diagram): needs authentication, open it as a blob
+        const tab = window.open("", "_blank");
+        const clean = decodeURIComponent(href.split(/[?#]/)[0]).replace(/^\.\//, "");
+        loadRepoFile(project.id, wiki, clean)
+          .then(u => (tab ? (tab.location.href = u) : window.open(u, "_blank")))
+          .catch(err => {
+            tab?.close();
+            report(err);
+          });
       } else if (href.startsWith("#")) {
         contentRef.current?.querySelector(href)?.scrollIntoView();
       } else {
@@ -663,7 +699,7 @@ export function App() {
       )}
 
       <div className="wr-body">
-        <nav className="wr-nav">
+        <nav className="wr-nav" style={navWidth ? { width: navWidth } : undefined}>
           <input className="wr-search" placeholder={t("filterPages")} value={pageFilter} onChange={e => setPageFilter(e.target.value)} />
           <ul>
             {visiblePages.map(p => {
@@ -677,7 +713,10 @@ export function App() {
                     onClick={() => openPage(p.path)}
                     title={p.path}
                   >
-                    <span className="wr-nav-name">{pageFilter ? p.path : name}</span>
+                    <span className="wr-nav-name">
+                      {name}
+                      {pageFilter && <span className="wr-nav-parent">{p.path.slice(0, p.path.length - (name || "").length - 1) || "/"}</span>}
+                    </span>
                     {(() => {
                       const doc = pageDocs[p.path];
                       const reviewer = resolveReviewer(settings, p.path, doc);
@@ -701,6 +740,17 @@ export function App() {
           </ul>
         </nav>
 
+        <div
+          className="wr-splitter"
+          onMouseDown={startNavResize}
+          onDoubleClick={() => {
+            setNavWidth(undefined);
+            localStorage.removeItem("wr-nav-width");
+          }}
+          role="separator"
+          aria-orientation="vertical"
+          title={t("resizePages")}
+        />
         <main className="wr-main" ref={scrollRef} onMouseUp={onContentMouseUp}>
           {loadingPage && <div className="wr-center"><Spinner size={SpinnerSize.large} /></div>}
           {!loadingPage && page && (

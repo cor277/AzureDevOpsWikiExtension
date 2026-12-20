@@ -107,7 +107,7 @@ function areaPath(ctx: SyncContext): Promise<string> {
 function iterationPath(ctx: SyncContext): Promise<string> {
   const c = cache(ctx);
   const s = ctx.settings.workItems;
-  if (!c.iteration) c.iteration = s.iterationPath ? Promise.resolve(s.iterationPath) : wit.teamCurrentIteration(ctx.project.id, s.team).catch(() => "");
+  if (!c.iteration) c.iteration = s.iterationPath ? Promise.resolve(s.iterationPath) : wit.teamCurrentIteration(ctx.project.id, s.team, s.iterationFilter).catch(() => "");
   return c.iteration;
 }
 
@@ -474,9 +474,6 @@ async function syncParent(ctx: SyncContext, key: PageKey, items: Item[], warning
   // tell the reviewer (once per assignment), with the due date
   // (only once the parent is actually assigned to the reviewer, so the @mention reaches a real identity)
   if (roles.reviewer && !sameLogin(roles.reviewer, p.wiReviewerNotified) && sameLogin(p.wiAssignee, roles.reviewer) && parent.assignedTo) {
-    if (roles.reviewDue) {
-      await wit.updateWorkItem(ctx.project.id, parent.id, { "Microsoft.VSTS.Scheduling.TargetDate": roles.reviewDue }).catch(() => undefined);
-    }
     const who = wit.mention(parent.assignedTo.id, parent.assignedTo.displayName);
     const link = await ctx.link(key.path);
     const due = roles.reviewDue ? ` · ${wit.escapeHtml(t("wiDue", { date: roles.reviewDue }))}` : "";
@@ -487,6 +484,17 @@ async function syncParent(ctx: SyncContext, key: PageKey, items: Item[], warning
     );
     const reviewer = roles.reviewer;
     p = await store.mutatePageDoc(key, d => ({ ...d, wiReviewerNotified: reviewer }));
+  }
+
+  // review due date -> Target Date of the parent (whenever it changes, whatever set it)
+  const due = roles.reviewer ? roles.reviewDue || "" : "";
+  if (due !== (p.wiDueSynced || "")) {
+    try {
+      await wit.updateWorkItem(ctx.project.id, parent.id, { "Microsoft.VSTS.Scheduling.TargetDate": due ? `${due}T00:00:00.000Z` : null });
+      p = await store.mutatePageDoc(key, d => ({ ...d, wiDueSynced: due }));
+    } catch (e) {
+      warnings.push(t("wiDueRefused", { error: message(e) }));
+    }
   }
 
   const anyOpen = linked.some(desiredOpen) || reviewOpen;

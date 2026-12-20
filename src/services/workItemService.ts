@@ -165,7 +165,7 @@ function localToday(): string {
 }
 
 /** Path of the team's sprint for new work ("" when the team has no sprints). */
-export async function teamCurrentIteration(projectId: string, team: string): Promise<string> {
+export async function teamCurrentIteration(projectId: string, team: string, filter = ""): Promise<string> {
   const res = await request(`${await baseUrl()}${projectId}/${teamSegment(team)}_apis/work/teamsettings/iterations?${API}`);
   const json = await res.json();
   const list: IterationLite[] = (json.value || []).map((i: any) => ({
@@ -173,7 +173,8 @@ export async function teamCurrentIteration(projectId: string, team: string): Pro
     startDate: i.attributes && i.attributes.startDate,
     finishDate: i.attributes && i.attributes.finishDate
   }));
-  return pickIteration(list, localToday());
+  const f = filter.trim().toLowerCase();
+  return pickIteration(f ? list.filter(i => i.path.toLowerCase().includes(f)) : list, localToday());
 }
 
 export async function getWorkItem(projectId: string, id: number): Promise<WorkItemLite> {

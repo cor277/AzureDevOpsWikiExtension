@@ -124,6 +124,8 @@ export interface PageDoc extends PageKey {
   wiAssignee?: string;
   /** Account notified as reviewer on the parent work item. */
   wiReviewerNotified?: string;
+  /** Review due date last written to the parent work item. */
+  wiDueSynced?: string;
 
   // Page-level role overrides (set by project administrators; empty = inherited from the rules)
   owner?: string;
@@ -172,6 +174,8 @@ export interface WorkItemSettings {
   areaPath: string;
   /** "" = team's current iteration. */
   iterationPath: string;
+  /** Only team iterations whose path contains this text (e.g. "Sprint"); "" = all team iterations. */
+  iterationFilter: string;
   /** @deprecated moved to ReviewSettings.roles (read once for migration). */
   defaultOwner: string;
   /** @deprecated moved to ReviewSettings.roles (read once for migration). */
@@ -200,6 +204,7 @@ export const DEFAULT_WORK_ITEM_SETTINGS: WorkItemSettings = {
   team: "",
   areaPath: "",
   iterationPath: "",
+  iterationFilter: "",
   defaultOwner: "",
   ownerRules: [],
   importComments: true

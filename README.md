@@ -25,6 +25,10 @@ that the team approves before they are applied to the page.
   and a comment or revision.
 - **Lost anchors** – when the commented text is no longer in the page, the comment is flagged
   *Text no longer in the page* and keeps showing the original quote.
+- **Azure Wiki markdown** – images with size (`![alt](/.attachments/x.svg =560x)`) and attachments stored in
+  the wiki repository are shown (and opened on click) with the user's credentials.
+- **Resizable page list** – drag its border; the width is remembered (double-click to reset). With a filter, the
+  list shows the page name with its parent path below.
 - **Per-page badges** – the page list shows how many active comments and pending revisions each page has.
 - **English and Italian UI** – the language follows each user's Azure DevOps profile
   (*User settings → Time and Locale → Language*): Italian profiles get the Italian UI, everyone else English.
@@ -83,6 +87,8 @@ When enabled (*Settings → Board integration*):
   roles change, open Tasks are reassigned.
 - Area path and iteration: configurable; by default the team's default area and the sprint containing today
   (between sprints: the next one to start, so open work never lands in a finished sprint).
+  *Only sprints whose path contains* restricts the choice (e.g. `Sprint`) when the team also follows other
+  iterations. The reviewer's due date is written to the parent's *Target Date*.
 - Every message in the hub is copied as a work item comment mentioning its author and the owner. Optionally,
   comments written directly on the work item are imported into the thread.
 - Resolving a comment, or approving / rejecting / withdrawing a revision, closes the Task with a note; reopening a

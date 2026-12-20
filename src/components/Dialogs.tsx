@@ -170,7 +170,7 @@ export function SettingsDialog(props: { settings: ReviewSettings; onSave: (s: Re
   const [busy, setBusy] = React.useState(false);
   const w = s.workItems;
   const setW = (patch: Partial<WorkItemSettings>) => setS({ ...s, workItems: { ...w, ...patch } });
-  const text = (label: string, key: "parentType" | "taskType" | "team" | "areaPath" | "iterationPath", placeholder?: string) => (
+  const text = (label: string, key: "parentType" | "taskType" | "team" | "areaPath" | "iterationPath" | "iterationFilter", placeholder?: string) => (
     <>
       <label className="wr-label">{label}</label>
       <input value={w[key]} placeholder={placeholder} disabled={!w.enabled} onChange={e => setW({ [key]: e.target.value } as Partial<WorkItemSettings>)} />
@@ -252,6 +252,7 @@ export function SettingsDialog(props: { settings: ReviewSettings; onSave: (s: Re
       {text(t("wiTeam"), "team")}
       {text(t("wiAreaPath"), "areaPath")}
       {text(t("wiIterationPath"), "iterationPath")}
+      {text(t("wiIterationFilter"), "iterationFilter", "Sprint")}
       <label className="wr-check">
         <input type="checkbox" checked={w.importComments} disabled={!w.enabled} onChange={e => setW({ importComments: e.target.checked })} />
         {t("wiImport")}
