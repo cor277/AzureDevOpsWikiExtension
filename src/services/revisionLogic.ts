@@ -2,17 +2,33 @@ import { Revision, ReviewSettings, UserRef } from "./models";
 import { WikiInfo, getPage, updatePage } from "./wikiService";
 import { currentUser, mutateRevision } from "./reviewStore";
 import { t } from "../i18n";
+import { PageRoles, isApprover, voteCounts } from "./roles";
 
-export function approvalCount(r: Revision, settings: ReviewSettings): number {
-  return r.votes.filter(v => v.vote === "approved" && (settings.allowSelfApproval || v.user.id !== r.author.id)).length;
+/**
+ * Approval rules. With page roles, only approvers vote and `roles.requiredApprovals` are needed; the owner may
+ * approve their own revision. Without approvers (no owner could be determined) anyone may vote, as in 1.0.
+ */
+const legacy = (roles?: PageRoles): roles is undefined => !roles || roles.approvers.length === 0;
+
+export function approvalCount(r: Revision, settings: ReviewSettings, roles?: PageRoles): number {
+  return r.votes.filter(
+    v => v.vote === "approved" && (legacy(roles) ? settings.allowSelfApproval || v.user.id !== r.author.id : voteCounts(r, roles, v.user, settings.allowSelfApproval))
+  ).length;
 }
 
-export function isApproved(r: Revision, settings: ReviewSettings): boolean {
-  return !r.votes.some(v => v.vote === "rejected") && approvalCount(r, settings) >= Math.max(1, settings.requiredApprovals);
+export function requiredApprovals(settings: ReviewSettings, roles?: PageRoles): number {
+  return legacy(roles) ? Math.max(1, settings.requiredApprovals) : roles.requiredApprovals;
 }
 
-export function canVote(r: Revision, settings: ReviewSettings, user: UserRef): boolean {
-  return r.status === "pending" && (settings.allowSelfApproval || r.author.id !== user.id);
+export function isApproved(r: Revision, settings: ReviewSettings, roles?: PageRoles): boolean {
+  const blocked = r.votes.some(v => v.vote === "rejected" && (legacy(roles) || isApprover(roles, v.user)));
+  return !blocked && approvalCount(r, settings, roles) >= requiredApprovals(settings, roles);
+}
+
+export function canVote(r: Revision, settings: ReviewSettings, user: UserRef, roles?: PageRoles): boolean {
+  if (r.status !== "pending") return false;
+  if (legacy(roles)) return settings.allowSelfApproval || r.author.id !== user.id;
+  return voteCounts(r, roles, user, settings.allowSelfApproval);
 }
 
 /** Counts how many times `needle` occurs in `hay`. */

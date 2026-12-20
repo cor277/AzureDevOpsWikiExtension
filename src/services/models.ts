@@ -2,6 +2,8 @@ export interface UserRef {
   id: string;
   name: string;
   imageUrl?: string;
+  /** Account name (usually the e-mail): matched against owner / reviewer / approvers. */
+  login?: string;
 }
 
 /** Identifies a wiki page inside a project. */
@@ -37,6 +39,8 @@ export interface WorkItemLink {
   wiSyncedStatus?: string;
   /** Short-lived lock taken while the work item is being created. */
   wiClaim?: { by: string; at: string };
+  /** Account the work item was last assigned to by the extension. */
+  wiAssignee?: string;
 }
 
 /** A comment thread anchored to a piece of text of a wiki page (like a Word comment). */
@@ -116,6 +120,37 @@ export interface PageDoc extends PageKey {
   /** Last number given to a comment / revision of the page. */
   seq?: number;
   wiClaim?: { by: string; at: string };
+  /** Account the parent work item was last assigned to by the extension. */
+  wiAssignee?: string;
+  /** Account notified as reviewer on the parent work item. */
+  wiReviewerNotified?: string;
+
+  // Page-level role overrides (set by project administrators; empty = inherited from the rules)
+  owner?: string;
+  reviewer?: string;
+  /** Review due date (YYYY-MM-DD). */
+  reviewDue?: string;
+  approvers?: string[];
+  requiredApprovals?: number;
+  reviewAssignedBy?: UserRef;
+  reviewAssignedAt?: string;
+  /** Set by the reviewer when the review is finished. */
+  reviewDone?: { by: UserRef; at: string };
+}
+
+/** Roles of a page, by path prefix (the most specific prefix wins, field by field). */
+export interface PageRule {
+  prefix: string;
+  owner?: string;
+  reviewer?: string;
+  approvers?: string[];
+  requiredApprovals?: number;
+}
+
+export interface RolesSettings {
+  /** Owner of pages without a rule; "" = author of the page's last commit. */
+  defaultOwner: string;
+  rules: PageRule[];
 }
 
 export interface OwnerRule {
@@ -137,7 +172,9 @@ export interface WorkItemSettings {
   areaPath: string;
   /** "" = team's current iteration. */
   iterationPath: string;
+  /** @deprecated moved to ReviewSettings.roles (read once for migration). */
   defaultOwner: string;
+  /** @deprecated moved to ReviewSettings.roles (read once for migration). */
   ownerRules: OwnerRule[];
   /** Import comments written directly on the work item into the hub thread. */
   importComments: boolean;
@@ -153,6 +190,7 @@ export interface ReviewSettings {
   /** Path prefixes of generated pages: approved revisions are never written, they become "accepted". */
   generatedPrefixes: string[];
   workItems: WorkItemSettings;
+  roles: RolesSettings;
 }
 
 export const DEFAULT_WORK_ITEM_SETTINGS: WorkItemSettings = {
@@ -172,8 +210,14 @@ export const DEFAULT_SETTINGS: ReviewSettings = {
   allowSelfApproval: false,
   autoApply: true,
   generatedPrefixes: [],
-  workItems: DEFAULT_WORK_ITEM_SETTINGS
+  workItems: DEFAULT_WORK_ITEM_SETTINGS,
+  roles: { defaultOwner: "", rules: [] }
 };
+
+/** Case-insensitive comparison of account names / e-mails. */
+export function sameLogin(a?: string, b?: string): boolean {
+  return !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+}
 
 /** True when `path` is `prefix` or below it (case-insensitive). */
 export function underPrefix(path: string, prefix: string): boolean {

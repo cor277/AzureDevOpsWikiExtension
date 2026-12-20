@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Button } from "azure-devops-ui/Button";
-import { OwnerRule, ReviewSettings, WorkItemSettings } from "../services/models";
+import { PageRule, ReviewSettings, WorkItemSettings } from "../services/models";
 import { contextAt, occurrenceIndexes } from "../services/revisionLogic";
 import { DiffView } from "./DiffView";
 import { Modal } from "./Modal";
@@ -118,25 +118,59 @@ const linesOf = (text: string) =>
     .map(l => l.trim())
     .filter(Boolean);
 
-function parseRules(text: string): OwnerRule[] {
-  return linesOf(text)
-    .map(l => {
-      const i = l.indexOf("=>");
-      return i < 0 ? { prefix: "", owner: "" } : { prefix: l.slice(0, i).trim(), owner: l.slice(i + 2).trim() };
-    })
-    .filter(r => r.prefix && r.owner);
+/** "/prefix => owner=a; reviewer=b; approvers=a, c; required=2" (or the 1.1 form "/prefix => owner-email"). */
+export function parseRules(text: string): PageRule[] {
+  const out: PageRule[] = [];
+  for (const l of linesOf(text)) {
+    const i = l.indexOf("=>");
+    if (i < 0) continue;
+    let prefix = l.slice(0, i).trim();
+    if (!prefix) continue;
+    if (!prefix.startsWith("/")) prefix = "/" + prefix;
+    const right = l.slice(i + 2).trim();
+    const rule: PageRule = { prefix };
+    if (!right.includes("=")) {
+      if (right) rule.owner = right;
+    } else {
+      for (const part of right.split(";")) {
+        const j = part.indexOf("=");
+        if (j < 0) continue;
+        const k = part.slice(0, j).trim().toLowerCase();
+        const v = part.slice(j + 1).trim();
+        if (!v) continue;
+        if (k === "owner") rule.owner = v;
+        else if (k === "reviewer") rule.reviewer = v;
+        else if (k === "approvers") rule.approvers = v.split(",").map(x => x.trim()).filter(Boolean);
+        else if (k === "required" && parseInt(v, 10) > 0) rule.requiredApprovals = parseInt(v, 10);
+      }
+    }
+    if (rule.owner || rule.reviewer || rule.approvers || rule.requiredApprovals) out.push(rule);
+  }
+  return out;
 }
 
-const rulesText = (rules: OwnerRule[]) => rules.map(r => `${r.prefix} => ${r.owner}`).join("\n");
+export function rulesText(rules: PageRule[]): string {
+  return rules
+    .map(r => {
+      const parts: string[] = [];
+      if (r.owner) parts.push(`owner=${r.owner}`);
+      if (r.reviewer) parts.push(`reviewer=${r.reviewer}`);
+      if (r.approvers && r.approvers.length) parts.push(`approvers=${r.approvers.join(", ")}`);
+      if (r.requiredApprovals) parts.push(`required=${r.requiredApprovals}`);
+      return `${r.prefix} => ${parts.join("; ")}`;
+    })
+    .join("\n");
+}
 
 export function SettingsDialog(props: { settings: ReviewSettings; onSave: (s: ReviewSettings) => Promise<void>; onClose: () => void }) {
   const [s, setS] = React.useState(props.settings);
   const [prefixes, setPrefixes] = React.useState(props.settings.generatedPrefixes.join("\n"));
-  const [rules, setRules] = React.useState(rulesText(props.settings.workItems.ownerRules));
+  const [rules, setRules] = React.useState(rulesText(props.settings.roles.rules));
+  const [defaultOwner, setDefaultOwner] = React.useState(props.settings.roles.defaultOwner);
   const [busy, setBusy] = React.useState(false);
   const w = s.workItems;
   const setW = (patch: Partial<WorkItemSettings>) => setS({ ...s, workItems: { ...w, ...patch } });
-  const text = (label: string, key: "parentType" | "taskType" | "team" | "areaPath" | "iterationPath" | "defaultOwner", placeholder?: string) => (
+  const text = (label: string, key: "parentType" | "taskType" | "team" | "areaPath" | "iterationPath", placeholder?: string) => (
     <>
       <label className="wr-label">{label}</label>
       <input value={w[key]} placeholder={placeholder} disabled={!w.enabled} onChange={e => setW({ [key]: e.target.value } as Partial<WorkItemSettings>)} />
@@ -159,7 +193,8 @@ export function SettingsDialog(props: { settings: ReviewSettings; onSave: (s: Re
                 await props.onSave({
                   ...s,
                   generatedPrefixes: linesOf(prefixes).map(p => (p.startsWith("/") ? p : "/" + p)),
-                  workItems: { ...w, ownerRules: parseRules(rules).map(r => ({ ...r, prefix: r.prefix.startsWith("/") ? r.prefix : "/" + r.prefix })) }
+                  workItems: w,
+                  roles: { defaultOwner: defaultOwner.trim(), rules: parseRules(rules) }
                 });
               } finally {
                 setBusy(false);
@@ -189,6 +224,18 @@ export function SettingsDialog(props: { settings: ReviewSettings; onSave: (s: Re
       </label>
       <p className="wr-meta">{t("rejectionBlocks")}</p>
 
+      <h3 className="wr-section">{t("settingsRoles")}</h3>
+      <p className="wr-meta">{t("rolesRulesHint")}</p>
+      <label className="wr-label">{t("rolesDefaultOwner")}</label>
+      <input value={defaultOwner} placeholder="name@example.com" onChange={e => setDefaultOwner(e.target.value)} />
+      <label className="wr-label">{t("rolesRules")}</label>
+      <textarea
+        rows={4}
+        value={rules}
+        placeholder="/Privacy Data Book => owner=owner@example.com; reviewer=reviewer@example.com"
+        onChange={e => setRules(e.target.value)}
+      />
+
       <h3 className="wr-section">{t("settingsGenerated")}</h3>
       <label className="wr-label">{t("generatedPrefixes")}</label>
       <textarea rows={3} value={prefixes} placeholder="/Privacy Data Book" onChange={e => setPrefixes(e.target.value)} />
@@ -205,10 +252,6 @@ export function SettingsDialog(props: { settings: ReviewSettings; onSave: (s: Re
       {text(t("wiTeam"), "team")}
       {text(t("wiAreaPath"), "areaPath")}
       {text(t("wiIterationPath"), "iterationPath")}
-      {text(t("wiDefaultOwner"), "defaultOwner", "name@example.com")}
-      <label className="wr-label">{t("wiOwnerRules")}</label>
-      <textarea rows={4} value={rules} disabled={!w.enabled} placeholder="/Privacy Data Book => name@example.com" onChange={e => setRules(e.target.value)} />
-      <p className="wr-meta">{t("wiOwnerFallback")}</p>
       <label className="wr-check">
         <input type="checkbox" checked={w.importComments} disabled={!w.enabled} onChange={e => setW({ importComments: e.target.checked })} />
         {t("wiImport")}

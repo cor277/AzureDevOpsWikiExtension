@@ -1,4 +1,5 @@
-import { CommentReply, CommentThread, PageDoc, PageKey, ReviewSettings, Revision, UserRef, underPrefix } from "./models";
+import { CommentReply, CommentThread, PageDoc, PageKey, ReviewSettings, Revision, UserRef, sameLogin } from "./models";
+import { PageRoles, parentAssignee, resolveRoles, taskAssignee } from "./roles";
 import * as store from "./reviewStore";
 import { SkipMutation } from "./reviewStore";
 import { WikiInfo, getPage, lastPageAuthor } from "./wikiService";
@@ -9,7 +10,10 @@ import { t } from "../i18n";
 /**
  * Mirrors comments and revisions to the board:
  *  - one parent work item per page ("Work on wiki page: ..."), stored in the page document (pbiId);
- *  - one Task per comment / revision (workItemId on the document), assigned to the page owner;
+ *  - one Task per comment / revision (workItemId on the document): the reviewer's comments go to the page
+ *    owner, everybody else's to the reviewer (to the owner when the page has no reviewer);
+ *  - the parent belongs to the reviewer (or the owner); it closes when all tasks are closed and, with a
+ *    reviewer, the review is marked done;
  *  - every message is copied as a work item comment with @mentions (Azure DevOps sends the e-mails);
  *  - status changes close / reopen the Task, the parent closes when all its children are closed.
  * The hub thread is the source of truth. Failures never block the review: they are reported and
@@ -43,9 +47,14 @@ export function desiredOpen(i: Item): boolean {
   return isComment(i) ? i.status === "active" : i.status === "pending" || i.status === "accepted";
 }
 
-function needsWork(i: Item): boolean {
+/** Task assignee changed since the extension last assigned it (roles edited, reviewer assigned...). */
+function assigneeChanged(i: Item, desired: string): boolean {
+  return !!i.workItemId && desiredOpen(i) && !!desired && !sameLogin(desired, i.wiAssignee);
+}
+
+function needsWork(i: Item, desired = ""): boolean {
   if (!i.workItemId) return desiredOpen(i);
-  return !i.wiCommentId || i.replies.some(r => !r.wiCommentId) || i.wiSyncedStatus !== i.status;
+  return !i.wiCommentId || i.replies.some(r => !r.wiCommentId) || i.wiSyncedStatus !== i.status || assigneeChanged(i, desired);
 }
 
 const pageTitle = (path: string) => path.split("/").pop() || path;
@@ -75,10 +84,16 @@ function mutateItem(i: Item, fn: (d: Item) => Item): Promise<Item> {
 
 // ---- per-context caches -------------------------------------------------------------------
 
-const ctxCache = new WeakMap<SyncContext, { area?: Promise<string>; iteration?: Promise<string>; owners: Record<string, Promise<string>> }>();
-function cache(ctx: SyncContext) {
+interface CtxCache {
+  area?: Promise<string>;
+  iteration?: Promise<string>;
+  lastAuthors: Record<string, Promise<string | undefined>>;
+  roles: Record<string, PageRoles>;
+}
+const ctxCache = new WeakMap<SyncContext, CtxCache>();
+function cache(ctx: SyncContext): CtxCache {
   let c = ctxCache.get(ctx);
-  if (!c) ctxCache.set(ctx, (c = { owners: {} }));
+  if (!c) ctxCache.set(ctx, (c = { lastAuthors: {}, roles: {} }));
   return c;
 }
 
@@ -96,26 +111,26 @@ function iterationPath(ctx: SyncContext): Promise<string> {
   return c.iteration;
 }
 
-/** Owner of a page: most specific rule, then the project default, then the last author of the page. */
-export function resolveOwner(ctx: SyncContext, path: string): Promise<string> {
+function lastAuthor(ctx: SyncContext, path: string): Promise<string | undefined> {
   const c = cache(ctx);
-  if (!c.owners[path]) {
-    c.owners[path] = (async () => {
-      const s = ctx.settings.workItems;
-      const rule = s.ownerRules
-        .filter(r => r.owner.trim() && underPrefix(path, r.prefix))
-        .sort((a, b) => b.prefix.trim().length - a.prefix.trim().length)[0];
-      if (rule) return rule.owner.trim();
-      if (s.defaultOwner.trim()) return s.defaultOwner.trim();
-      try {
-        const p = await getPage(ctx.project.id, ctx.wiki, path);
-        return (await lastPageAuthor(ctx.project.id, ctx.wiki, p.gitItemPath || "")) || "";
-      } catch {
-        return "";
-      }
-    })();
+  if (!c.lastAuthors[path]) {
+    c.lastAuthors[path] = getPage(ctx.project.id, ctx.wiki, path)
+      .then(p => lastPageAuthor(ctx.project.id, ctx.wiki, p.gitItemPath || ""))
+      .catch(() => undefined);
   }
-  return c.owners[path];
+  return c.lastAuthors[path];
+}
+
+/** Roles of the page, read again at every synchronization (they may change at any time). */
+async function refreshRoles(ctx: SyncContext, key: PageKey): Promise<PageRoles> {
+  const page = await store.getPageDoc(key);
+  const roles = await resolveRoles(ctx.settings, key.path, page, () => lastAuthor(ctx, key.path));
+  cache(ctx).roles[key.path] = roles;
+  return roles;
+}
+
+async function rolesOf(ctx: SyncContext, key: PageKey): Promise<PageRoles> {
+  return cache(ctx).roles[key.path] || refreshRoles(ctx, key);
 }
 
 /** Creates the work item, assigned to `owner`; if the assignment is refused, creates it unassigned. */
@@ -171,11 +186,12 @@ async function ensureParent(ctx: SyncContext, key: PageKey, warnings: string[]):
         "System.AreaPath": await areaPath(ctx),
         "System.IterationPath": await iterationPath(ctx)
       },
-      await resolveOwner(ctx, key.path),
+      parentAssignee(await rolesOf(ctx, key)),
       undefined,
       warnings
     );
-    return await store.mutatePageDoc(key, d => ({ ...d, pbiId: created.id, wiClaim: undefined }));
+    const assignee = parentAssignee(await rolesOf(ctx, key));
+    return await store.mutatePageDoc(key, d => ({ ...d, pbiId: created.id, wiClaim: undefined, wiAssignee: assignee }));
   } catch (e) {
     await store.mutatePageDoc(key, d => ({ ...d, wiClaim: undefined })).catch(() => undefined);
     throw e;
@@ -203,11 +219,12 @@ async function createTask(ctx: SyncContext, item: Item, warnings: string[]): Pro
       "System.AreaPath": await areaPath(ctx),
       "System.IterationPath": await iterationPath(ctx)
     },
-    await resolveOwner(ctx, item.path),
+    taskAssignee(await rolesOf(ctx, key), item.author),
     parent.pbiId,
     warnings
   );
-  return mutateItem(item, d => ({ ...d, workItemId: created.id, pbiId: parent.pbiId, number, wiSyncedStatus: d.status }));
+  const assignee = taskAssignee(await rolesOf(ctx, key), item.author);
+  return mutateItem(item, d => ({ ...d, workItemId: created.id, pbiId: parent.pbiId, number, wiSyncedStatus: d.status, wiAssignee: assignee }));
 }
 
 // ---- conversation -------------------------------------------------------------------------
@@ -275,6 +292,18 @@ async function syncExisting(ctx: SyncContext, item: Item, warnings: string[]): P
     task = await wit.getWorkItem(ctx.project.id, item.workItemId!);
   }
   await wit.addTag(ctx.project.id, task);
+
+  // 0. assignee (roles changed since the task was assigned)
+  const desired = taskAssignee(await rolesOf(ctx, item), item.author);
+  if (assigneeChanged(item, desired)) {
+    try {
+      task = await wit.updateWorkItem(ctx.project.id, task.id, { "System.AssignedTo": desired });
+    } catch (e: any) {
+      if (!isAssignmentError(e)) throw e;
+      warnings.push(t("wiOwnerRefused", { owner: desired, error: message(e) }));
+    }
+    item = await mutateItem(item, d => ({ ...d, wiAssignee: desired }));
+  }
   const owner = task.assignedTo;
 
   // 1. first message and replies not yet copied
@@ -334,8 +363,9 @@ async function importComments(ctx: SyncContext, item: Item): Promise<boolean> {
 
 async function syncItem(ctx: SyncContext, item: Item, withImport: boolean, warnings: string[]): Promise<boolean> {
   let changed = false;
+  const desired = taskAssignee(await rolesOf(ctx, item), item.author);
   // on page open: notice tasks deleted on the board (and tag old ones)
-  if (withImport && item.workItemId && desiredOpen(item) && !needsWork(item)) {
+  if (withImport && item.workItemId && desiredOpen(item) && !needsWork(item, desired)) {
     try {
       await wit.addTag(ctx.project.id, await wit.getWorkItem(ctx.project.id, item.workItemId));
     } catch (e) {
@@ -345,13 +375,13 @@ async function syncItem(ctx: SyncContext, item: Item, withImport: boolean, warni
       changed = true;
     }
   }
-  if (needsWork(item)) {
+  if (needsWork(item, desired)) {
     const at = new Date().toISOString();
     let mine = false;
     let reason = "";
     const claimed = await mutateItem(item, d => {
       mine = false;
-      if (!needsWork(d)) {
+      if (!needsWork(d, desired)) {
         reason = "already synchronized";
         throw new SkipMutation();
       }
@@ -381,29 +411,70 @@ async function syncItem(ctx: SyncContext, item: Item, withImport: boolean, warni
   return changed;
 }
 
-/** Closes the page's parent when all its tasks are closed, reopens it when one is open again. */
-async function syncParent(ctx: SyncContext, key: PageKey, items: Item[]) {
-  const p = await store.getPageDoc(key);
-  if (!p.pbiId) return;
+/**
+ * Parent work item of the page: created as soon as a reviewer is assigned, assigned to the reviewer (or
+ * the owner), closed when all tasks are closed (and, with a reviewer, the review is done), reopened otherwise.
+ */
+async function syncParent(ctx: SyncContext, key: PageKey, items: Item[], warnings: string[]) {
+  const roles = await rolesOf(ctx, key);
+  const reviewOpen = !!roles.reviewer && !roles.reviewDone;
+  let p = await store.getPageDoc(key);
   const linked = items.filter(i => i.workItemId);
-  if (!linked.length) return;
-  const anyOpen = linked.some(desiredOpen);
+  if (!p.pbiId && !reviewOpen) return;
+  if (!p.pbiId) p = await ensureParent(ctx, key, warnings);
+  if (!p.pbiId) return;
+
   let parent: wit.WorkItemLite;
   try {
     parent = await wit.getWorkItem(ctx.project.id, p.pbiId);
   } catch (e) {
     if (!isMissing(e)) throw e;
     const gone = p.pbiId;
-    await store.mutatePageDoc(key, d => (d.pbiId === gone ? { ...d, pbiId: undefined } : d));
+    await store.mutatePageDoc(key, d => (d.pbiId === gone ? { ...d, pbiId: undefined, wiAssignee: undefined, wiReviewerNotified: undefined } : d));
     return;
   }
   await wit.addTag(ctx.project.id, parent);
+
+  // owner of the parent: reviewer, else page owner
+  const desired = parentAssignee(roles);
+  if (desired && !sameLogin(desired, p.wiAssignee)) {
+    try {
+      parent = await wit.updateWorkItem(ctx.project.id, parent.id, { "System.AssignedTo": desired });
+    } catch (e) {
+      if (!isAssignmentError(e)) throw e;
+      warnings.push(t("wiOwnerRefused", { owner: desired, error: message(e) }));
+    }
+    p = await store.mutatePageDoc(key, d => ({ ...d, wiAssignee: desired }));
+  }
+
+  // tell the reviewer (once per assignment), with the due date
+  if (roles.reviewer && !sameLogin(roles.reviewer, p.wiReviewerNotified)) {
+    if (roles.reviewDue) {
+      await wit.updateWorkItem(ctx.project.id, parent.id, { "Microsoft.VSTS.Scheduling.TargetDate": roles.reviewDue }).catch(() => undefined);
+    }
+    const who =
+      parent.assignedTo && sameLogin(parent.assignedTo.uniqueName, roles.reviewer)
+        ? wit.mention(parent.assignedTo.id, parent.assignedTo.displayName)
+        : wit.escapeHtml(roles.reviewer);
+    const link = await ctx.link(key.path);
+    const due = roles.reviewDue ? ` · ${wit.escapeHtml(t("wiDue", { date: roles.reviewDue }))}` : "";
+    await wit.addComment(
+      ctx.project.id,
+      parent.id,
+      `<p>${MARKER} ${wit.escapeHtml(t("wiReviewAssigned"))} ${who}${due} · <a href="${wit.escapeHtml(link)}">${wit.escapeHtml(t("wiOpenThread"))}</a></p>`
+    );
+    const reviewer = roles.reviewer;
+    p = await store.mutatePageDoc(key, d => ({ ...d, wiReviewerNotified: reviewer }));
+  }
+
+  const anyOpen = linked.some(desiredOpen) || reviewOpen;
   const cat = await wit.stateCategory(ctx.project.id, parent.type, parent.state);
   if (!anyOpen && cat !== "Completed" && cat !== "Removed") {
-    await wit.addComment(ctx.project.id, p.pbiId, `<p>${MARKER} ${wit.escapeHtml(t("wiNoteParentClosed"))}</p>`);
-    await wit.updateWorkItem(ctx.project.id, p.pbiId, { "System.State": await wit.targetState(ctx.project.id, parent.type, true) });
+    const note = roles.reviewer ? t("wiNoteReviewDone") : t("wiNoteParentClosed");
+    await wit.addComment(ctx.project.id, parent.id, `<p>${MARKER} ${wit.escapeHtml(note)}</p>`);
+    await wit.updateWorkItem(ctx.project.id, parent.id, { "System.State": await wit.targetState(ctx.project.id, parent.type, true) });
   } else if (anyOpen && cat === "Completed") {
-    await wit.updateWorkItem(ctx.project.id, p.pbiId, { "System.State": await wit.targetState(ctx.project.id, parent.type, false) });
+    await wit.updateWorkItem(ctx.project.id, parent.id, { "System.State": await wit.targetState(ctx.project.id, parent.type, false) });
   }
 }
 
@@ -422,6 +493,7 @@ export async function syncPage(ctx: SyncContext, key: PageKey, opts: { onlyId?: 
   if (!ctx.settings.workItems.enabled) return result;
   const [cs, rs] = await Promise.all([store.getComments(key), store.getRevisions(key)]);
   const items: Item[] = [...cs, ...rs];
+  await refreshRoles(ctx, key);
   for (const item of items) {
     if (opts.onlyId && item.id !== opts.onlyId) continue;
     const warnings: string[] = [];
@@ -434,7 +506,9 @@ export async function syncPage(ctx: SyncContext, key: PageKey, opts: { onlyId?: 
   }
   try {
     const fresh = result.changed ? [...(await store.getComments(key)), ...(await store.getRevisions(key))] : items;
-    await serialized("page-" + key.path, () => syncParent(ctx, key, fresh));
+    const warnings: string[] = [];
+    await serialized("page-" + key.path, () => syncParent(ctx, key, fresh, warnings));
+    if (warnings.length) result.errors.page = warnings.join(" · ");
   } catch (e) {
     result.errors.page = message(e);
   }

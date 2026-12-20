@@ -189,3 +189,13 @@ select:focus, input:focus, textarea:focus { outline: 2px solid rgba(var(--palett
 .wr-wi-sep { color: var(--text-secondary-color, #666); }
 .wr-wi-pending { color: var(--text-secondary-color, #666); font-style: italic; }
 .wr-wi-error-text { flex-basis: 100%; color: #8a5300; }
+
+/* page roles */
+.wr-roles { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; margin: -4px 0 12px; padding: 6px 10px;
+  border: 1px solid $border; border-radius: 4px; }
+.wr-roles-label { color: var(--text-secondary-color, #666); }
+.wr-roles-note { color: var(--text-secondary-color, #666); }
+.wr-roles-overdue { color: #c4314b; font-weight: 600; }
+.wr-badge-reviewer { background: rgba(135, 100, 184, .18); color: #6b4fa0; }
+.wr-badge-late { background: rgba(196, 49, 75, .18); color: #c4314b; }
+.wr-badge-done { background: rgba(16, 124, 16, .15); color: #107c10; }

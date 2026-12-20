@@ -4,8 +4,10 @@ import { CommonServiceIds, IHostNavigationService, IProjectPageService } from "a
 import { Button } from "azure-devops-ui/Button";
 import { Spinner, SpinnerSize } from "azure-devops-ui/Spinner";
 
-import { CommentThread, PageKey, ReviewSettings, Revision, DEFAULT_SETTINGS, isGeneratedPage } from "../services/models";
-import { WikiInfo, baseUrl, flattenTree, getPage, getPageTree, isProjectAdmin, listWikis, loadRepoFile } from "../services/wikiService";
+import { CommentThread, PageDoc, PageKey, ReviewSettings, Revision, DEFAULT_SETTINGS, isGeneratedPage } from "../services/models";
+import { PageRoles, isReviewer as userIsReviewer, resolveReviewer, resolveRoles } from "../services/roles";
+import { PageRolesBar, PageRolesDialog, PageRolesValue, isOverdue } from "../components/Roles";
+import { WikiInfo, baseUrl, flattenTree, getPage, getPageTree, isProjectAdmin, lastPageAuthor, listWikis, loadRepoFile } from "../services/wikiService";
 import { SyncContext, closeForDeletion, syncPage } from "../services/workItemSync";
 import * as store from "../services/reviewStore";
 import { applyRevision, isApproved, occurrenceIndexes } from "../services/revisionLogic";
@@ -19,6 +21,7 @@ interface PageState {
   path: string;
   content: string;
   eTag: string;
+  gitItemPath?: string;
 }
 
 interface SelectionPopup {
@@ -29,7 +32,7 @@ interface SelectionPopup {
   y: number;
 }
 
-type Dialog = { kind: "suggest"; selection: string; occurrence: number } | { kind: "settings" } | undefined;
+type Dialog = { kind: "suggest"; selection: string; occurrence: number } | { kind: "settings" } | { kind: "roles" } | undefined;
 
 /** Deep link parameters of the hub URL: ?wiki=<id or name>&path=<page path>&thread=<comment / revision id>. */
 interface DeepLink {
@@ -77,6 +80,9 @@ export function App() {
   const [syncErrors, setSyncErrors] = React.useState<Record<string, string>>({});
   const [orphanIds, setOrphanIds] = React.useState<string[]>([]);
   const deepLink = React.useRef<DeepLink>();
+  const [pageDoc, setPageDoc] = React.useState<PageDoc>();
+  const [roles, setRoles] = React.useState<PageRoles>();
+  const [pageDocs, setPageDocs] = React.useState<Record<string, PageDoc>>({});
 
   const contentRef = React.useRef<HTMLDivElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
@@ -137,7 +143,10 @@ export function App() {
   const refreshCounts = React.useCallback(async () => {
     if (!project || !wiki) return;
     try {
-      const [cs, rs] = await Promise.all([store.getAllComments(project.id), store.getAllRevisions(project.id)]);
+      const [cs, rs, docs] = await Promise.all([store.getAllComments(project.id), store.getAllRevisions(project.id), store.getAllPageDocs(project.id)]);
+      const byPath: Record<string, PageDoc> = {};
+      docs.filter(d => d.wikiId === wiki.id).forEach(d => (byPath[d.path] = d));
+      setPageDocs(byPath);
       const map: Record<string, { c: number; r: number }> = {};
       const get = (p: string) => (map[p] = map[p] || { c: 0, r: 0 });
       cs.filter(c => c.wikiId === wiki.id && c.status === "active").forEach(c => get(c.path).c++);
@@ -190,6 +199,17 @@ export function App() {
   }, []);
   const workItemHref = (id: number) => (orgUrl && project ? `${orgUrl}${encodeURIComponent(project.name)}/_workitems/edit/${id}` : "");
 
+  /** Roles of the page: page overrides (page document) + rules + default owner / last author. */
+  const loadRoles = async (key: PageKey, gitItemPath?: string, s: ReviewSettings = settings) => {
+    if (!wiki) return;
+    const doc = await store.findPageDoc(key);
+    const r = await resolveRoles(s, key.path, doc, () => (gitItemPath ? lastPageAuthor(key.projectId, wiki, gitItemPath) : Promise.resolve(undefined)));
+    if (currentPath.current === key.path) {
+      setPageDoc(doc);
+      setRoles(r);
+    }
+  };
+
   const openPage = async (path: string, thread?: string) => {
     if (!project || !wiki) return;
     currentPath.current = path;
@@ -202,10 +222,13 @@ export function App() {
       localStorage.setItem(`wr-page-${wiki.id}`, path);
       const key = { projectId: project.id, wikiId: wiki.id, path };
       const [p, cs, rs] = await Promise.all([getPage(project.id, wiki, path), store.getComments(key), store.getRevisions(key)]);
-      setPage({ path: p.path || path, content: p.content, eTag: p.eTag });
+      setPage({ path: p.path || path, content: p.content, eTag: p.eTag, gitItemPath: p.gitItemPath });
       setComments(cs);
       setRevisions(rs);
       setSyncErrors({});
+      setRoles(undefined);
+      setPageDoc(undefined);
+      loadRoles(key, p.gitItemPath).catch(report);
       scrollRef.current?.scrollTo(0, 0);
       if (thread) {
         if (cs.some(c => c.id === thread)) {
@@ -235,7 +258,7 @@ export function App() {
     setRevisions(rs);
     if (reloadContent) {
       const p = await getPage(project.id, wiki, key.path);
-      setPage({ path: key.path, content: p.content, eTag: p.eTag });
+      setPage({ path: key.path, content: p.content, eTag: p.eTag, gitItemPath: p.gitItemPath });
     }
     refreshCounts();
   };
@@ -482,7 +505,7 @@ export function App() {
         return { ...d, votes };
       });
       const generatedPage = isGeneratedPage(settings, updated.path);
-      if (v === "approved" && (settings.autoApply || generatedPage) && updated.status === "pending" && isApproved(updated, settings)) {
+      if (v === "approved" && (settings.autoApply || generatedPage) && updated.status === "pending" && isApproved(updated, settings, roles)) {
         await doApply(updated);
       } else {
         await reloadReviewData();
@@ -526,8 +549,54 @@ export function App() {
   const saveSettings = async (s: ReviewSettings) => {
     if (!project || !isAdmin) return;
     try {
-      setSettings(await store.saveSettings(project.id, s));
+      const saved = await store.saveSettings(project.id, s);
+      setSettings(saved);
       setDialog(undefined);
+      const key = pageKey();
+      if (key) loadRoles(key, page?.gitItemPath, saved).catch(report);
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  // ---- page roles ---------------------------------------------------------------------
+  const saveRoles = async (v: PageRolesValue) => {
+    const key = pageKey();
+    if (!key || !isAdmin) return;
+    try {
+      await store.getPageDoc(key);
+      await store.mutatePageDoc(key, d => {
+        const reviewerChanged = (d.reviewer || "").toLowerCase() !== v.reviewer.toLowerCase();
+        return {
+          ...d,
+          owner: v.owner || undefined,
+          reviewer: v.reviewer || undefined,
+          reviewDue: v.reviewDue || undefined,
+          approvers: v.approvers.length ? v.approvers : undefined,
+          requiredApprovals: v.requiredApprovals,
+          ...(reviewerChanged
+            ? { reviewAssignedBy: v.reviewer ? me : undefined, reviewAssignedAt: v.reviewer ? new Date().toISOString() : undefined, reviewDone: undefined }
+            : {})
+        };
+      });
+      setDialog(undefined);
+      await loadRoles(key, page?.gitItemPath);
+      refreshCounts();
+      runSync(key);
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  const setReviewDone = async (done: boolean) => {
+    const key = pageKey();
+    if (!key || !roles || !(isAdmin || userIsReviewer(roles, me))) return;
+    try {
+      await store.getPageDoc(key);
+      await store.mutatePageDoc(key, d => ({ ...d, reviewDone: done ? { by: me, at: new Date().toISOString() } : undefined }));
+      await loadRoles(key, page?.gitItemPath);
+      refreshCounts();
+      runSync(key);
     } catch (e) {
       report(e);
     }
@@ -609,6 +678,20 @@ export function App() {
                     title={p.path}
                   >
                     <span className="wr-nav-name">{pageFilter ? p.path : name}</span>
+                    {(() => {
+                      const doc = pageDocs[p.path];
+                      const reviewer = resolveReviewer(settings, p.path, doc);
+                      if (!reviewer) return null;
+                      const late = isOverdue({ reviewer, reviewDue: doc?.reviewDue, reviewDone: doc?.reviewDone });
+                      return (
+                        <span
+                          className={"wr-badge wr-badge-reviewer" + (late ? " wr-badge-late" : doc?.reviewDone ? " wr-badge-done" : "")}
+                          title={t("reviewerBadge", { name: reviewer })}
+                        >
+                          {doc?.reviewDone ? "✓" : "R"}
+                        </span>
+                      );
+                    })()}
                     {cnt && cnt.r > 0 && <span className="wr-badge wr-badge-rev" title={t("pendingRevisionsBadge")}>{cnt.r}</span>}
                     {cnt && cnt.c > 0 && <span className="wr-badge" title={t("activeCommentsBadge")}>{cnt.c}</span>}
                   </button>
@@ -628,6 +711,15 @@ export function App() {
                 <span className="wr-wi-error-text">⚠ {t("wiSyncError", { error: syncErrors.page })}</span>
               )}
             </div>
+          )}
+          {!loadingPage && page && roles && (
+            <PageRolesBar
+              roles={roles}
+              isAdmin={isAdmin}
+              isReviewer={userIsReviewer(roles, me)}
+              onEdit={() => setDialog({ kind: "roles" })}
+              onReviewDone={setReviewDone}
+            />
           )}
           {!loadingPage && page && generated && <div className="wr-banner-generated">{t("generatedBanner")}</div>}
           {/* always mounted: the content is written into it by a layout effect */}
@@ -693,6 +785,7 @@ export function App() {
               onCloseRejected={r => closeRevision(r, "rejected")}
               onReply={replyRevision}
               generated={generated}
+              roles={roles}
               syncErrors={syncErrors}
               boardEnabled={settings.workItems.enabled}
               workItemHref={workItemHref}
@@ -703,6 +796,9 @@ export function App() {
 
       {dialog?.kind === "suggest" && page && (
         <SuggestDialog source={page.content} selection={dialog.selection} occurrence={dialog.occurrence} onSubmit={submitSuggestion} onClose={() => setDialog(undefined)} />
+      )}
+      {dialog?.kind === "roles" && isAdmin && page && roles && (
+        <PageRolesDialog page={page.path} current={pageDoc} inherited={roles} onSave={saveRoles} onClose={() => setDialog(undefined)} />
       )}
       {dialog?.kind === "settings" && isAdmin && <SettingsDialog settings={settings} onSave={saveSettings} onClose={() => setDialog(undefined)} />}
     </div>

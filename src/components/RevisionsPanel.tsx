@@ -1,7 +1,8 @@
 import * as React from "react";
 import { Button } from "azure-devops-ui/Button";
 import { Revision, ReviewSettings, RevisionStatus, UserRef } from "../services/models";
-import { approvalCount, canVote, isApproved } from "../services/revisionLogic";
+import { approvalCount, canVote, isApproved, requiredApprovals } from "../services/revisionLogic";
+import { PageRoles } from "../services/roles";
 import { Avatar } from "./Avatar";
 import { DiffView } from "./DiffView";
 import { ReplyThread } from "./ReplyThread";
@@ -33,6 +34,8 @@ export interface RevisionsPanelProps {
   onReply: (r: Revision, text: string) => Promise<void>;
   /** Generated page: approved revisions are accepted, never applied. */
   generated: boolean;
+  /** Roles of the page (undefined while loading: legacy rules). */
+  roles?: PageRoles;
   syncErrors: Record<string, string>;
   boardEnabled: boolean;
   workItemHref: (id: number) => string;
@@ -77,8 +80,9 @@ function RevisionCard(props: RevisionsPanelProps & { revision: Revision; selecte
   const [busy, setBusy] = React.useState(false);
   const [expanded, setExpanded] = React.useState(r.type === "replace");
   const myVote = r.votes.find(v => v.user.id === props.me.id);
-  const approved = isApproved(r, props.settings);
-  const needed = Math.max(1, props.settings.requiredApprovals);
+  const approved = isApproved(r, props.settings, props.roles);
+  const needed = requiredApprovals(props.settings, props.roles);
+  const mayVote = canVote(r, props.settings, props.me, props.roles);
   const run = (fn: () => Promise<void>) => async () => {
     setBusy(true);
     try {
@@ -122,7 +126,7 @@ function RevisionCard(props: RevisionsPanelProps & { revision: Revision; selecte
 
       <div className="wr-votes">
         <span className="wr-meta">
-          {t("approvals", { count: approvalCount(r, props.settings), needed })}
+          {t("approvals", { count: approvalCount(r, props.settings, props.roles), needed })}
         </span>
         {r.votes.map(v => (
           <span key={v.user.id} className={`wr-vote wr-vote-${v.vote}`} title={`${v.user.name}: ${v.vote === "approved" ? t("votedApproved") : t("votedRejected")}`}>
@@ -134,7 +138,7 @@ function RevisionCard(props: RevisionsPanelProps & { revision: Revision; selecte
 
       {r.status === "pending" && (
         <div className="wr-actions" onClick={e => e.stopPropagation()}>
-          {canVote(r, props.settings, props.me) && (
+          {mayVote && (
             <>
               <Button
                 text={myVote?.vote === "approved" ? t("approvedMine") : t("approve")}
@@ -158,6 +162,9 @@ function RevisionCard(props: RevisionsPanelProps & { revision: Revision; selecte
         </div>
       )}
 
+      {r.status === "pending" && !mayVote && props.roles && props.roles.approvers.length > 0 && (
+        <div className="wr-meta">{t("notApprover", { names: props.roles.approvers.join(", ") })}</div>
+      )}
       {r.status === "accepted" && r.acceptedBy && (
         <div className="wr-meta">{t("acceptedBy", { name: r.acceptedBy.name, when: timeAgo(r.acceptedAt!) })}</div>
       )}
