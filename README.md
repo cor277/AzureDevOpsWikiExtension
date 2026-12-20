@@ -29,6 +29,8 @@ that the team approves before they are applied to the page.
   the wiki repository are shown (and opened on click) with the user's credentials.
 - **Resizable page list** – drag its border; the width is remembered (double-click to reset). With a filter, the
   list shows the page name with its parent path below.
+- **Hideable side panel** – the » button folds comments and revisions into a thin bar (with counters) to give the
+  page the full width; it reopens from that bar, or by itself when you click a highlight or start a comment.
 - **Per-page badges** – the page list shows how many active comments and pending revisions each page has.
 - **English and Italian UI** – the language follows each user's Azure DevOps profile
   (*User settings → Time and Locale → Language*): Italian profiles get the Italian UI, everyone else English.

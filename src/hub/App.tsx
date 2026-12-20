@@ -88,6 +88,19 @@ export function App() {
     return v > 0 ? v : undefined;
   });
 
+  const [sideOpen, setSideOpen] = React.useState<boolean>(() => localStorage.getItem("wr-side-hidden") !== "1");
+  const toggleSide = (open: boolean, which?: "comments" | "revisions") => {
+    setSideOpen(open);
+    if (which) setTab(which);
+    if (open) localStorage.removeItem("wr-side-hidden");
+    else localStorage.setItem("wr-side-hidden", "1");
+  };
+
+  // a hidden panel reopens when something needs it: a highlight is clicked, a comment is started, a deep link selects an item
+  React.useEffect(() => {
+    if (draftQuote || selectedComment || selectedRevision) setSideOpen(true);
+  }, [draftQuote, selectedComment, selectedRevision]);
+
   /** Drag the border of the page list to resize it (width remembered per browser). */
   const startNavResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -796,7 +809,20 @@ export function App() {
           )}
         </main>
 
-        <aside className="wr-side">
+        {!sideOpen && (
+          <aside className="wr-side-rail">
+            <button onClick={() => toggleSide(true)} title={t("showPanel")} aria-label={t("showPanel")}>«</button>
+            <button onClick={() => toggleSide(true, "comments")} title={t("tabComments")}>
+              <span className="wr-rail-label">{t("tabComments")}</span>
+              {activeComments > 0 && <span className="wr-badge">{activeComments}</span>}
+            </button>
+            <button onClick={() => toggleSide(true, "revisions")} title={t("tabRevisions")}>
+              <span className="wr-rail-label">{t("tabRevisions")}</span>
+              {pendingRevisions.length > 0 && <span className="wr-badge wr-badge-rev">{pendingRevisions.length}</span>}
+            </button>
+          </aside>
+        )}
+        <aside className="wr-side" style={sideOpen ? undefined : { display: "none" }}>
           <div className="wr-tabs">
             <button className={tab === "comments" ? "active" : ""} onClick={() => setTab("comments")}>
               {t("tabComments")} {activeComments > 0 && <span className="wr-badge">{activeComments}</span>}
@@ -804,6 +830,7 @@ export function App() {
             <button className={tab === "revisions" ? "active" : ""} onClick={() => setTab("revisions")}>
               {t("tabRevisions")} {pendingRevisions.length > 0 && <span className="wr-badge wr-badge-rev">{pendingRevisions.length}</span>}
             </button>
+            <button className="wr-tabs-hide" onClick={() => toggleSide(false)} title={t("hidePanel")} aria-label={t("hidePanel")}>»</button>
           </div>
           {tab === "comments" ? (
             <CommentsPanel
