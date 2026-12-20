@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Button } from "azure-devops-ui/Button";
-import { ReviewSettings } from "../services/models";
+import { OwnerRule, ReviewSettings, WorkItemSettings } from "../services/models";
 import { contextAt, occurrenceIndexes } from "../services/revisionLogic";
 import { DiffView } from "./DiffView";
 import { Modal } from "./Modal";
@@ -112,13 +112,41 @@ function truncate(s: string, n = 40) {
   return s.length > n ? s.slice(0, n) + "…" : s;
 }
 
+const linesOf = (text: string) =>
+  text
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean);
+
+function parseRules(text: string): OwnerRule[] {
+  return linesOf(text)
+    .map(l => {
+      const i = l.indexOf("=>");
+      return i < 0 ? { prefix: "", owner: "" } : { prefix: l.slice(0, i).trim(), owner: l.slice(i + 2).trim() };
+    })
+    .filter(r => r.prefix && r.owner);
+}
+
+const rulesText = (rules: OwnerRule[]) => rules.map(r => `${r.prefix} => ${r.owner}`).join("\n");
+
 export function SettingsDialog(props: { settings: ReviewSettings; onSave: (s: ReviewSettings) => Promise<void>; onClose: () => void }) {
   const [s, setS] = React.useState(props.settings);
+  const [prefixes, setPrefixes] = React.useState(props.settings.generatedPrefixes.join("\n"));
+  const [rules, setRules] = React.useState(rulesText(props.settings.workItems.ownerRules));
   const [busy, setBusy] = React.useState(false);
+  const w = s.workItems;
+  const setW = (patch: Partial<WorkItemSettings>) => setS({ ...s, workItems: { ...w, ...patch } });
+  const text = (label: string, key: "parentType" | "taskType" | "team" | "areaPath" | "iterationPath" | "defaultOwner", placeholder?: string) => (
+    <>
+      <label className="wr-label">{label}</label>
+      <input value={w[key]} placeholder={placeholder} disabled={!w.enabled} onChange={e => setW({ [key]: e.target.value } as Partial<WorkItemSettings>)} />
+    </>
+  );
   return (
     <Modal
       title={t("settingsTitle")}
       onClose={props.onClose}
+      wide
       footer={
         <>
           <Button
@@ -128,7 +156,11 @@ export function SettingsDialog(props: { settings: ReviewSettings; onSave: (s: Re
             onClick={async () => {
               setBusy(true);
               try {
-                await props.onSave(s);
+                await props.onSave({
+                  ...s,
+                  generatedPrefixes: linesOf(prefixes).map(p => (p.startsWith("/") ? p : "/" + p)),
+                  workItems: { ...w, ownerRules: parseRules(rules).map(r => ({ ...r, prefix: r.prefix.startsWith("/") ? r.prefix : "/" + r.prefix })) }
+                });
               } finally {
                 setBusy(false);
               }
@@ -138,6 +170,7 @@ export function SettingsDialog(props: { settings: ReviewSettings; onSave: (s: Re
         </>
       }
     >
+      <h3 className="wr-section">{t("settingsGeneral")}</h3>
       <label className="wr-label">{t("requiredApprovals")}</label>
       <input
         type="number"
@@ -155,6 +188,31 @@ export function SettingsDialog(props: { settings: ReviewSettings; onSave: (s: Re
         {t("autoApply")}
       </label>
       <p className="wr-meta">{t("rejectionBlocks")}</p>
+
+      <h3 className="wr-section">{t("settingsGenerated")}</h3>
+      <label className="wr-label">{t("generatedPrefixes")}</label>
+      <textarea rows={3} value={prefixes} placeholder="/Privacy Data Book" onChange={e => setPrefixes(e.target.value)} />
+      <p className="wr-meta">{t("generatedHint")}</p>
+
+      <h3 className="wr-section">{t("settingsBoard")}</h3>
+      <label className="wr-check">
+        <input type="checkbox" checked={w.enabled} onChange={e => setW({ enabled: e.target.checked })} />
+        {t("wiEnabled")}
+      </label>
+      <p className="wr-meta">{t("wiPrivacy")}</p>
+      {text(t("wiParentType"), "parentType", "Product Backlog Item / User Story / Issue")}
+      {text(t("wiTaskType"), "taskType", "Task")}
+      {text(t("wiTeam"), "team")}
+      {text(t("wiAreaPath"), "areaPath")}
+      {text(t("wiIterationPath"), "iterationPath")}
+      {text(t("wiDefaultOwner"), "defaultOwner", "name@example.com")}
+      <label className="wr-label">{t("wiOwnerRules")}</label>
+      <textarea rows={4} value={rules} disabled={!w.enabled} placeholder="/Privacy Data Book => name@example.com" onChange={e => setRules(e.target.value)} />
+      <p className="wr-meta">{t("wiOwnerFallback")}</p>
+      <label className="wr-check">
+        <input type="checkbox" checked={w.importComments} disabled={!w.enabled} onChange={e => setW({ importComments: e.target.checked })} />
+        {t("wiImport")}
+      </label>
     </Modal>
   );
 }

@@ -1,6 +1,6 @@
 import * as SDK from "azure-devops-extension-sdk";
 import { CommonServiceIds, IExtensionDataManager, IExtensionDataService } from "azure-devops-extension-api";
-import { CommentThread, DEFAULT_SETTINGS, PageKey, ReviewSettings, Revision, UserRef } from "./models";
+import { CommentThread, DEFAULT_SETTINGS, DEFAULT_WORK_ITEM_SETTINGS, PageDoc, PageKey, ReviewSettings, Revision, UserRef } from "./models";
 
 let managerPromise: Promise<IExtensionDataManager> | undefined;
 
@@ -18,7 +18,19 @@ function manager(): Promise<IExtensionDataManager> {
 /** Collection names allow letters, digits, '-' and '_' only. */
 const commentsCollection = (projectId: string) => `comments-${projectId}`;
 const revisionsCollection = (projectId: string) => `revisions-${projectId}`;
+const pagesCollection = (projectId: string) => `pages-${projectId}`;
 const settingsKey = (projectId: string) => `settings-${projectId}`;
+
+/** Stable document id of a page: wiki id + FNV-1a hash of the lower-case path. */
+export function pageDocId(wikiId: string, path: string): string {
+  let h = 0x811c9dc5;
+  const s = path.toLowerCase();
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `${wikiId}-${h.toString(16)}`;
+}
 
 export function newId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
@@ -80,14 +92,29 @@ export async function saveRevision(r: Revision): Promise<Revision> {
     : m.updateDocument(revisionsCollection(r.projectId), r);
 }
 
-/** Read-modify-write with optimistic concurrency (retries when someone else saved meanwhile). */
+/** Thrown by a mutate callback to leave the document unchanged. */
+export class SkipMutation extends Error {}
+
+/**
+ * Read-modify-write with optimistic concurrency (retries when someone else saved meanwhile).
+ * The callback must spread the document it receives, so fields it does not know are preserved.
+ */
 async function mutate<T extends { id: string }>(collection: string, id: string, fn: (doc: T) => T): Promise<T> {
   const m = await manager();
   let lastError: any;
   for (let attempt = 0; attempt < 4; attempt++) {
     const doc = (await m.getDocument(collection, id)) as T;
+    let next: T;
     try {
-      return await m.updateDocument(collection, fn(doc));
+      next = fn(doc);
+    } catch (e) {
+      if (e instanceof SkipMutation) return doc;
+      throw e;
+    }
+    try {
+      const saved = await m.updateDocument(collection, next);
+      // the host may return only part of the document: keep what was written, take the new etag
+      return { ...next, ...(saved || {}) } as T;
     } catch (e) {
       lastError = e;
     }
@@ -103,15 +130,43 @@ export function mutateRevision(projectId: string, id: string, fn: (r: Revision) 
   return mutate<Revision>(revisionsCollection(projectId), id, fn);
 }
 
+/** Page document; created on first use. */
+export async function getPageDoc(key: PageKey): Promise<PageDoc> {
+  const m = await manager();
+  const id = pageDocId(key.wikiId, key.path);
+  try {
+    return (await m.getDocument(pagesCollection(key.projectId), id)) as PageDoc;
+  } catch (e: any) {
+    if (!(e && (e.status === 404 || /not.?found|does not exist/i.test(String(e.message))))) throw e;
+  }
+  try {
+    return await m.createDocument(pagesCollection(key.projectId), { id, projectId: key.projectId, wikiId: key.wikiId, path: key.path, seq: 0 });
+  } catch {
+    // created by someone else meanwhile
+    return (await m.getDocument(pagesCollection(key.projectId), id)) as PageDoc;
+  }
+}
+
+export function mutatePageDoc(key: PageKey, fn: (p: PageDoc) => PageDoc) {
+  return mutate<PageDoc>(pagesCollection(key.projectId), pageDocId(key.wikiId, key.path), fn);
+}
+
+export function normalizeSettings(v: Partial<ReviewSettings> | undefined): ReviewSettings {
+  const s = { ...DEFAULT_SETTINGS, ...(v || {}) } as ReviewSettings;
+  s.generatedPrefixes = Array.isArray(s.generatedPrefixes) ? s.generatedPrefixes : [];
+  s.workItems = { ...DEFAULT_WORK_ITEM_SETTINGS, ...((v && v.workItems) || {}) };
+  s.workItems.ownerRules = Array.isArray(s.workItems.ownerRules) ? s.workItems.ownerRules : [];
+  return s;
+}
+
 export async function getSettings(projectId: string): Promise<ReviewSettings> {
   try {
-    const v = await (await manager()).getValue<ReviewSettings>(settingsKey(projectId));
-    return { ...DEFAULT_SETTINGS, ...(v || {}) };
+    return normalizeSettings(await (await manager()).getValue<ReviewSettings>(settingsKey(projectId)));
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return normalizeSettings(undefined);
   }
 }
 
 export async function saveSettings(projectId: string, s: ReviewSettings): Promise<ReviewSettings> {
-  return (await manager()).setValue(settingsKey(projectId), s);
+  return normalizeSettings(await (await manager()).setValue(settingsKey(projectId), s));
 }

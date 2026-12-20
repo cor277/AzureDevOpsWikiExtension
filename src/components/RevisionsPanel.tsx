@@ -7,15 +7,18 @@ import { DiffView } from "./DiffView";
 import { ReplyThread } from "./ReplyThread";
 import { timeAgo } from "./util";
 import { StringKey, t } from "../i18n";
+import { WorkItemLinks } from "./WorkItemBadge";
 
 const STATUS_KEY: Record<RevisionStatus, StringKey> = {
   pending: "statusPending",
+  accepted: "statusAccepted",
   applied: "statusApplied",
   rejected: "statusRejected",
   withdrawn: "statusWithdrawn",
   conflict: "statusConflict"
 };
-const statusLabel = (s: RevisionStatus) => t(STATUS_KEY[s]);
+const statusLabel = (s: RevisionStatus) => t(STATUS_KEY[s] || "statusPending");
+const isOpen = (r: Revision) => r.status === "pending" || r.status === "accepted";
 
 export interface RevisionsPanelProps {
   revisions: Revision[];
@@ -28,11 +31,21 @@ export interface RevisionsPanelProps {
   onWithdraw: (r: Revision) => Promise<void>;
   onCloseRejected: (r: Revision) => Promise<void>;
   onReply: (r: Revision, text: string) => Promise<void>;
+  /** Generated page: approved revisions are accepted, never applied. */
+  generated: boolean;
+  syncErrors: Record<string, string>;
+  boardEnabled: boolean;
+  workItemHref: (id: number) => string;
 }
 
 export function RevisionsPanel(props: RevisionsPanelProps) {
   const [filter, setFilter] = React.useState<"pending" | "closed" | "all">("pending");
-  const list = props.revisions.filter(r => filter === "all" || (filter === "pending" ? r.status === "pending" : r.status !== "pending"));
+  const list = props.revisions.filter(r => filter === "all" || (filter === "pending" ? isOpen(r) : !isOpen(r)));
+
+  // a deep link / click may select a revision hidden by the filter
+  React.useEffect(() => {
+    if (props.selectedId && props.revisions.some(r => r.id === props.selectedId) && !list.some(r => r.id === props.selectedId)) setFilter("all");
+  }, [props.selectedId, props.revisions]);
 
   return (
     <div className="wr-panel-content">
@@ -76,10 +89,16 @@ function RevisionCard(props: RevisionsPanelProps & { revision: Revision; selecte
   };
 
   return (
-    <div className={"wr-card" + (props.selected ? " wr-card-selected" : "") + (r.status !== "pending" ? " wr-card-resolved" : "")} onClick={() => props.onSelect(r.id)}>
+    <div
+      className={"wr-card" + (props.selected ? " wr-card-selected" : "") + (!isOpen(r) ? " wr-card-resolved" : "")}
+      data-card={r.id}
+      onClick={() => props.onSelect(r.id)}
+    >
       <div className="wr-rev-head">
         <span className="wr-rev-title">{r.title}</span>
-        <span className={`wr-pill wr-pill-${r.status}`}>{statusLabel(r.status)}</span>
+        <span className={`wr-pill wr-pill-${r.status}${r.recepita ? " wr-pill-applied" : ""}`}>
+          {r.status === "applied" && r.recepita ? t("statusRecepita") : statusLabel(r.status)}
+        </span>
       </div>
       <div className="wr-reply">
         <Avatar user={r.author} />
@@ -131,7 +150,7 @@ function RevisionCard(props: RevisionsPanelProps & { revision: Revision; selecte
               />
             </>
           )}
-          {approved && <Button text={t("applyToPage")} primary disabled={busy} onClick={run(() => props.onApply(r))} />}
+          {approved && !props.generated && <Button text={t("applyToPage")} primary disabled={busy} onClick={run(() => props.onApply(r))} />}
           {r.author.id === props.me.id && <Button text={t("withdraw")} subtle disabled={busy} onClick={run(() => props.onWithdraw(r))} />}
           {r.author.id !== props.me.id && r.votes.some(v => v.vote === "rejected") && (
             <Button text={t("closeRejected")} subtle disabled={busy} onClick={run(() => props.onCloseRejected(r))} />
@@ -139,7 +158,11 @@ function RevisionCard(props: RevisionsPanelProps & { revision: Revision; selecte
         </div>
       )}
 
-      {r.status === "applied" && r.appliedBy && (
+      {r.status === "accepted" && r.acceptedBy && (
+        <div className="wr-meta">{t("acceptedBy", { name: r.acceptedBy.name, when: timeAgo(r.acceptedAt!) })}</div>
+      )}
+      {r.status === "applied" && r.recepita && <div className="wr-meta">{t("recepitaOn", { when: timeAgo(r.recepita) })}</div>}
+      {r.status === "applied" && !r.recepita && r.appliedBy && (
         <div className="wr-meta">{t("appliedBy", { name: r.appliedBy.name, when: timeAgo(r.appliedAt!) })}</div>
       )}
       {(r.status === "rejected" || r.status === "withdrawn") && r.closedBy && (
@@ -148,6 +171,14 @@ function RevisionCard(props: RevisionsPanelProps & { revision: Revision; selecte
         </div>
       )}
 
+      <WorkItemLinks
+        enabled={props.boardEnabled}
+        open={isOpen(r)}
+        workItemId={r.workItemId}
+        pbiId={r.pbiId}
+        error={props.syncErrors[r.id]}
+        href={props.workItemHref}
+      />
       <ReplyThread replies={r.replies} onReply={t => props.onReply(r, t)} placeholder={t("commentRevision")} />
     </div>
   );
