@@ -133,17 +133,39 @@ async function rolesOf(ctx: SyncContext, key: PageKey): Promise<PageRoles> {
   return cache(ctx).roles[key.path] || refreshRoles(ctx, key);
 }
 
-/** Creates the work item, assigned to `owner`; if the assignment is refused, creates it unassigned. */
-async function createAssigned(ctx: SyncContext, type: string, fields: Record<string, unknown>, owner: string, parentId: number | undefined, warnings: string[]) {
+/**
+ * Creates the work item, assigned to `owner`. If the assignment is refused (e.g. a user just added to the
+ * organization is not resolvable yet), creates it unassigned: `assigned` is then false and the assignment
+ * is retried at the next synchronization.
+ */
+async function createAssigned(
+  ctx: SyncContext,
+  type: string,
+  fields: Record<string, unknown>,
+  owner: string,
+  parentId: number | undefined,
+  warnings: string[]
+): Promise<{ wi: wit.WorkItemLite; assigned: boolean }> {
   if (owner) {
     try {
-      return await wit.createWorkItem(ctx.project.id, type, { ...fields, "System.AssignedTo": owner }, parentId);
+      return { wi: await wit.createWorkItem(ctx.project.id, type, { ...fields, "System.AssignedTo": owner }, parentId), assigned: true };
     } catch (e: any) {
       if (!isAssignmentError(e)) throw e;
-      warnings.push(t("wiOwnerRefused", { owner, error: e && e.message ? e.message : String(e) }));
+      warnings.push(t("wiOwnerRefused", { owner, error: message(e) }));
     }
   }
-  return wit.createWorkItem(ctx.project.id, type, fields, parentId);
+  return { wi: await wit.createWorkItem(ctx.project.id, type, fields, parentId), assigned: false };
+}
+
+/** Assigns an existing work item; false (with a warning) when the identity is refused. */
+async function assign(ctx: SyncContext, id: number, who: string, warnings: string[]): Promise<wit.WorkItemLite | undefined> {
+  try {
+    return await wit.updateWorkItem(ctx.project.id, id, { "System.AssignedTo": who });
+  } catch (e: any) {
+    if (!isAssignmentError(e)) throw e;
+    warnings.push(t("wiOwnerRefused", { owner: who, error: message(e) }));
+    return undefined;
+  }
 }
 
 // ---- parent work item -------------------------------------------------------------------
@@ -190,8 +212,8 @@ async function ensureParent(ctx: SyncContext, key: PageKey, warnings: string[]):
       undefined,
       warnings
     );
-    const assignee = parentAssignee(await rolesOf(ctx, key));
-    return await store.mutatePageDoc(key, d => ({ ...d, pbiId: created.id, wiClaim: undefined, wiAssignee: assignee }));
+    const assignee = created.assigned ? parentAssignee(await rolesOf(ctx, key)) : undefined;
+    return await store.mutatePageDoc(key, d => ({ ...d, pbiId: created.wi.id, wiClaim: undefined, wiAssignee: assignee }));
   } catch (e) {
     await store.mutatePageDoc(key, d => ({ ...d, wiClaim: undefined })).catch(() => undefined);
     throw e;
@@ -223,8 +245,8 @@ async function createTask(ctx: SyncContext, item: Item, warnings: string[]): Pro
     parent.pbiId,
     warnings
   );
-  const assignee = taskAssignee(await rolesOf(ctx, key), item.author);
-  return mutateItem(item, d => ({ ...d, workItemId: created.id, pbiId: parent.pbiId, number, wiSyncedStatus: d.status, wiAssignee: assignee }));
+  const assignee = created.assigned ? taskAssignee(await rolesOf(ctx, key), item.author) : undefined;
+  return mutateItem(item, d => ({ ...d, workItemId: created.wi.id, pbiId: parent.pbiId, number, wiSyncedStatus: d.status, wiAssignee: assignee }));
 }
 
 // ---- conversation -------------------------------------------------------------------------
@@ -295,14 +317,12 @@ async function syncExisting(ctx: SyncContext, item: Item, warnings: string[]): P
 
   // 0. assignee (roles changed since the task was assigned)
   const desired = taskAssignee(await rolesOf(ctx, item), item.author);
-  if (assigneeChanged(item, desired)) {
-    try {
-      task = await wit.updateWorkItem(ctx.project.id, task.id, { "System.AssignedTo": desired });
-    } catch (e: any) {
-      if (!isAssignmentError(e)) throw e;
-      warnings.push(t("wiOwnerRefused", { owner: desired, error: message(e) }));
+  if (assigneeChanged(item, desired) || (desired && desiredOpen(item) && !task.assignedTo)) {
+    const updated = await assign(ctx, task.id, desired, warnings);
+    if (updated) {
+      task = updated;
+      item = await mutateItem(item, d => ({ ...d, wiAssignee: desired }));
     }
-    item = await mutateItem(item, d => ({ ...d, wiAssignee: desired }));
   }
   const owner = task.assignedTo;
 
@@ -367,7 +387,13 @@ async function syncItem(ctx: SyncContext, item: Item, withImport: boolean, warni
   // on page open: notice tasks deleted on the board (and tag old ones)
   if (withImport && item.workItemId && desiredOpen(item) && !needsWork(item, desired)) {
     try {
-      await wit.addTag(ctx.project.id, await wit.getWorkItem(ctx.project.id, item.workItemId));
+      const task = await wit.getWorkItem(ctx.project.id, item.workItemId);
+      await wit.addTag(ctx.project.id, task);
+      // created unassigned (identity not resolvable at the time): retry
+      if (!task.assignedTo && desired && (await assign(ctx, task.id, desired, warnings))) {
+        item = await mutateItem(item, d => ({ ...d, wiAssignee: desired }));
+        changed = true;
+      }
     } catch (e) {
       if (!isMissing(e)) throw e;
       log("task deleted, recreating", item.workItemId);
@@ -437,25 +463,21 @@ async function syncParent(ctx: SyncContext, key: PageKey, items: Item[], warning
 
   // owner of the parent: reviewer, else page owner
   const desired = parentAssignee(roles);
-  if (desired && !sameLogin(desired, p.wiAssignee)) {
-    try {
-      parent = await wit.updateWorkItem(ctx.project.id, parent.id, { "System.AssignedTo": desired });
-    } catch (e) {
-      if (!isAssignmentError(e)) throw e;
-      warnings.push(t("wiOwnerRefused", { owner: desired, error: message(e) }));
+  if (desired && (!sameLogin(desired, p.wiAssignee) || !parent.assignedTo)) {
+    const updated = await assign(ctx, parent.id, desired, warnings);
+    if (updated) {
+      parent = updated;
+      p = await store.mutatePageDoc(key, d => ({ ...d, wiAssignee: desired }));
     }
-    p = await store.mutatePageDoc(key, d => ({ ...d, wiAssignee: desired }));
   }
 
   // tell the reviewer (once per assignment), with the due date
-  if (roles.reviewer && !sameLogin(roles.reviewer, p.wiReviewerNotified)) {
+  // (only once the parent is actually assigned to the reviewer, so the @mention reaches a real identity)
+  if (roles.reviewer && !sameLogin(roles.reviewer, p.wiReviewerNotified) && sameLogin(p.wiAssignee, roles.reviewer) && parent.assignedTo) {
     if (roles.reviewDue) {
       await wit.updateWorkItem(ctx.project.id, parent.id, { "Microsoft.VSTS.Scheduling.TargetDate": roles.reviewDue }).catch(() => undefined);
     }
-    const who =
-      parent.assignedTo && sameLogin(parent.assignedTo.uniqueName, roles.reviewer)
-        ? wit.mention(parent.assignedTo.id, parent.assignedTo.displayName)
-        : wit.escapeHtml(roles.reviewer);
+    const who = wit.mention(parent.assignedTo.id, parent.assignedTo.displayName);
     const link = await ctx.link(key.path);
     const due = roles.reviewDue ? ` · ${wit.escapeHtml(t("wiDue", { date: roles.reviewDue }))}` : "";
     await wit.addComment(

@@ -30,7 +30,7 @@ export function isMissing(e: any): boolean {
 
 /** True when the error is about the assigned identity (unknown user, not a project member...). */
 export function isAssignmentError(e: any): boolean {
-  return !!e && /AssignedTo|identity|identit/i.test(String(e.message));
+  return !!e && /Assigned ?To|identity|identit|TF401320/i.test(String(e.message));
 }
 
 export function hasTag(w: WorkItemLite): boolean {
