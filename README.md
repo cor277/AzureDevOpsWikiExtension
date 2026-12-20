@@ -68,6 +68,8 @@ When enabled (*Settings → Board integration*):
 - **Confidentiality:** titles and fields of work items contain only the page, the type and the number (plus a
   link and a quote of the page text truncated to 80 characters). The text of comments is only copied into work
   item comments.
+- Every work item created by the extension is tagged `wiki review`. If a work item is deleted on the board, it is
+  created again (for items still open) the next time the page is opened.
 - If a work item cannot be created (permissions, missing type…), the comment is saved anyway, a ⚠ marks it and the
   sync is retried the next time the page is opened.
 

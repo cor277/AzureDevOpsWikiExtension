@@ -3,6 +3,7 @@ import * as store from "./reviewStore";
 import { SkipMutation } from "./reviewStore";
 import { WikiInfo, getPage, lastPageAuthor } from "./wikiService";
 import * as wit from "./workItemService";
+import { isAssignmentError, isMissing } from "./workItemService";
 import { t } from "../i18n";
 
 /**
@@ -123,6 +124,7 @@ async function createAssigned(ctx: SyncContext, type: string, fields: Record<str
     try {
       return await wit.createWorkItem(ctx.project.id, type, { ...fields, "System.AssignedTo": owner }, parentId);
     } catch (e: any) {
+      if (!isAssignmentError(e)) throw e;
       warnings.push(t("wiOwnerRefused", { owner, error: e && e.message ? e.message : String(e) }));
     }
   }
@@ -133,7 +135,19 @@ async function createAssigned(ctx: SyncContext, type: string, fields: Record<str
 
 async function ensureParent(ctx: SyncContext, key: PageKey, warnings: string[]): Promise<PageDoc> {
   let p = await store.getPageDoc(key);
-  if (p.pbiId) return p;
+  if (p.pbiId) {
+    try {
+      await wit.addTag(ctx.project.id, await wit.getWorkItem(ctx.project.id, p.pbiId));
+      return p;
+    } catch (e) {
+      if (!isMissing(e)) throw e;
+      // deleted on the board: forget it and create a new one
+      log("parent work item deleted, recreating", p.pbiId);
+      const gone = p.pbiId;
+      p = await store.mutatePageDoc(key, d => (d.pbiId === gone ? { ...d, pbiId: undefined } : d));
+      if (p.pbiId) return p;
+    }
+  }
   const at = new Date().toISOString();
   let mine = false;
   p = await store.mutatePageDoc(key, d => {
@@ -231,8 +245,36 @@ function statusNote(i: Item): string {
   }
 }
 
-async function syncExisting(ctx: SyncContext, item: Item): Promise<Item> {
-  const task = await wit.getWorkItem(ctx.project.id, item.workItemId!);
+/** Forgets a deleted task (and the comment ids that pointed into it), so it is created again. */
+function unlinkTask(item: Item): Promise<Item> {
+  const gone = item.workItemId;
+  return mutateItem(item, d =>
+    d.workItemId !== gone
+      ? d
+      : ({
+          ...d,
+          workItemId: undefined,
+          pbiId: undefined,
+          wiCommentId: undefined,
+          wiSyncedStatus: undefined,
+          replies: d.replies.map(r => (r.id.startsWith("wi-") ? r : { ...r, wiCommentId: undefined }))
+        } as Item)
+  );
+}
+
+async function syncExisting(ctx: SyncContext, item: Item, warnings: string[]): Promise<Item> {
+  let task: wit.WorkItemLite;
+  try {
+    task = await wit.getWorkItem(ctx.project.id, item.workItemId!);
+  } catch (e) {
+    if (!isMissing(e)) throw e;
+    log("task deleted", item.workItemId, desiredOpen(item) ? "recreating" : "item closed, not recreated");
+    item = await unlinkTask(item);
+    if (!desiredOpen(item)) return item;
+    item = await createTask(ctx, item, warnings);
+    task = await wit.getWorkItem(ctx.project.id, item.workItemId!);
+  }
+  await wit.addTag(ctx.project.id, task);
   const owner = task.assignedTo;
 
   // 1. first message and replies not yet copied
@@ -292,6 +334,17 @@ async function importComments(ctx: SyncContext, item: Item): Promise<boolean> {
 
 async function syncItem(ctx: SyncContext, item: Item, withImport: boolean, warnings: string[]): Promise<boolean> {
   let changed = false;
+  // on page open: notice tasks deleted on the board (and tag old ones)
+  if (withImport && item.workItemId && desiredOpen(item) && !needsWork(item)) {
+    try {
+      await wit.addTag(ctx.project.id, await wit.getWorkItem(ctx.project.id, item.workItemId));
+    } catch (e) {
+      if (!isMissing(e)) throw e;
+      log("task deleted, recreating", item.workItemId);
+      item = await unlinkTask(item);
+      changed = true;
+    }
+  }
   if (needsWork(item)) {
     const at = new Date().toISOString();
     let mine = false;
@@ -315,7 +368,7 @@ async function syncItem(ctx: SyncContext, item: Item, withImport: boolean, warni
       try {
         let cur = claimed;
         if (!cur.workItemId) cur = await createTask(ctx, cur, warnings);
-        cur = await syncExisting(ctx, cur);
+        cur = await syncExisting(ctx, cur, warnings);
         changed = true;
       } finally {
         await mutateItem(item, d => ({ ...d, wiClaim: undefined })).catch(() => undefined);
@@ -335,7 +388,16 @@ async function syncParent(ctx: SyncContext, key: PageKey, items: Item[]) {
   const linked = items.filter(i => i.workItemId);
   if (!linked.length) return;
   const anyOpen = linked.some(desiredOpen);
-  const parent = await wit.getWorkItem(ctx.project.id, p.pbiId);
+  let parent: wit.WorkItemLite;
+  try {
+    parent = await wit.getWorkItem(ctx.project.id, p.pbiId);
+  } catch (e) {
+    if (!isMissing(e)) throw e;
+    const gone = p.pbiId;
+    await store.mutatePageDoc(key, d => (d.pbiId === gone ? { ...d, pbiId: undefined } : d));
+    return;
+  }
+  await wit.addTag(ctx.project.id, parent);
   const cat = await wit.stateCategory(ctx.project.id, parent.type, parent.state);
   if (!anyOpen && cat !== "Completed" && cat !== "Removed") {
     await wit.addComment(ctx.project.id, p.pbiId, `<p>${MARKER} ${wit.escapeHtml(t("wiNoteParentClosed"))}</p>`);

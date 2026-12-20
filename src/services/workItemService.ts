@@ -17,6 +17,30 @@ export interface WorkItemLite {
   type: string;
   state: string;
   assignedTo?: IdentityRefLite;
+  tags: string[];
+}
+
+/** Tag put on every work item created by the extension. */
+export const TAG = "wiki review";
+
+/** True when the error says the work item does not exist (deleted) or cannot be read. */
+export function isMissing(e: any): boolean {
+  return !!e && (e.status === 404 || /TF401232/.test(String(e.message)));
+}
+
+/** True when the error is about the assigned identity (unknown user, not a project member...). */
+export function isAssignmentError(e: any): boolean {
+  return !!e && /AssignedTo|identity|identit/i.test(String(e.message));
+}
+
+export function hasTag(w: WorkItemLite): boolean {
+  return w.tags.some(x => x.toLowerCase() === TAG);
+}
+
+/** Adds the extension tag to an existing work item. */
+export async function addTag(projectId: string, w: WorkItemLite): Promise<void> {
+  if (hasTag(w)) return;
+  await updateWorkItem(projectId, w.id, { "System.Tags": [...w.tags, TAG].join("; ") });
 }
 
 export interface WorkItemComment {
@@ -39,7 +63,11 @@ const teamSegment = (team: string) => (team ? `${encodeURIComponent(team)}/` : "
 
 function toLite(json: any): WorkItemLite {
   const f = json.fields || {};
-  return { id: json.id, type: f["System.WorkItemType"], state: f["System.State"], assignedTo: f["System.AssignedTo"] };
+  const tags = String(f["System.Tags"] || "")
+    .split(";")
+    .map((x: string) => x.trim())
+    .filter(Boolean);
+  return { id: json.id, type: f["System.WorkItemType"], state: f["System.State"], assignedTo: f["System.AssignedTo"], tags };
 }
 
 export async function workItemUrl(projectName: string, id: number): Promise<string> {
@@ -115,7 +143,7 @@ export async function teamCurrentIteration(projectId: string, team: string): Pro
 }
 
 export async function getWorkItem(projectId: string, id: number): Promise<WorkItemLite> {
-  const res = await request(`${await baseUrl()}${projectId}/_apis/wit/workitems/${id}?fields=System.WorkItemType,System.State,System.AssignedTo&${API}`);
+  const res = await request(`${await baseUrl()}${projectId}/_apis/wit/workitems/${id}?fields=System.WorkItemType,System.State,System.AssignedTo,System.Tags&${API}`);
   return toLite(await res.json());
 }
 
@@ -123,6 +151,7 @@ export async function createWorkItem(projectId: string, type: string, fields: Re
   const ops: PatchOp[] = Object.keys(fields)
     .filter(k => fields[k] !== undefined && fields[k] !== "")
     .map(k => ({ op: "add", path: `/fields/${k}`, value: fields[k] }));
+  ops.push({ op: "add", path: "/fields/System.Tags", value: TAG });
   if (parentId) {
     ops.push({
       op: "add",
