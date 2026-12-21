@@ -221,3 +221,4 @@ body.wr-resizing { cursor: col-resize; user-select: none; }
   &::before { content: ""; border-style: solid; border-width: 4px 0 4px 6px; border-color: transparent transparent transparent currentColor; transition: transform .1s; }
   &.open::before { transform: rotate(90deg); }
   &:hover { opacity: 1; background: var(--palette-black-alpha-10, rgba(0, 0, 0, .1)); } }
+.wr-badge-agg { outline: 1px dashed var(--text-secondary-color, rgba(0, 0, 0, .55)); outline-offset: 1px; }

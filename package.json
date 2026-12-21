@@ -1,6 +1,6 @@
 {
   "name": "wiki-comment-and-revision",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "private": true,
   "description": "Azure DevOps extension: comments and approvable revisions (track changes) for Wiki pages",
   "license": "MIT",

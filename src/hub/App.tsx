@@ -697,6 +697,49 @@ export function App() {
     for (let i = 1; i < parts.length; i++) if (!expanded.has("/" + parts.slice(0, i).join("/"))) return false;
     return true;
   };
+  /**
+   * Badges of a page in the list. A collapsed page also sums up its hidden sub-pages, so a review or pending
+   * work further down stays visible (dashed outline = includes sub-pages).
+   */
+  const renderNavBadges = (path: string) => {
+    const folded = !pageFilter && hasChildren.has(path) && !expanded.has(path);
+    const paths = folded ? pages.filter(x => x.path === path || x.path.startsWith(path + "/")).map(x => x.path) : [path];
+    let r = 0, c = 0, inReview = 0, late = 0, done = 0;
+    const names: string[] = [];
+    paths.forEach(x => {
+      const cnt = counts[x];
+      if (cnt) { r += cnt.r; c += cnt.c; }
+      const doc = pageDocs[x];
+      const reviewer = resolveReviewer(settings, x, doc);
+      if (!reviewer) return;
+      if (doc?.reviewDone) done++;
+      else {
+        inReview++;
+        if (isOverdue({ reviewer, reviewDue: doc?.reviewDue, reviewDone: doc?.reviewDone })) late++;
+      }
+      if (!names.includes(reviewer)) names.push(reviewer);
+    });
+    const agg = folded ? " wr-badge-agg" : "";
+    const sub = folded ? " " + t("inSubPages") : "";
+    const reviewTitle = !folded
+      ? t("reviewerBadge", { name: names[0] || "" })
+      : t("reviewsSummary", { open: inReview, late, done, names: names.join(", ") });
+    return (
+      <>
+        {inReview + done > 0 && (
+          <span
+            className={"wr-badge wr-badge-reviewer" + (late ? " wr-badge-late" : inReview ? "" : " wr-badge-done") + agg}
+            title={reviewTitle}
+          >
+            {inReview ? "R" : "✓"}
+          </span>
+        )}
+        {r > 0 && <span className={"wr-badge wr-badge-rev" + agg} title={t("pendingRevisionsBadge") + sub}>{r}</span>}
+        {c > 0 && <span className={"wr-badge" + agg} title={t("activeCommentsBadge") + sub}>{c}</span>}
+      </>
+    );
+  };
+
   const visiblePages = pageFilter ? pages.filter(p => p.path.toLowerCase().includes(pageFilter.toLowerCase())) : pages.filter(p => isShown(p.path));
   const activeComments = comments.filter(c => c.status === "active").length;
 
@@ -761,7 +804,6 @@ export function App() {
           <input className="wr-search" placeholder={t("filterPages")} value={pageFilter} onChange={e => setPageFilter(e.target.value)} />
           <ul>
             {visiblePages.map(p => {
-              const cnt = counts[p.path];
               const name = p.path.split("/").pop();
               return (
                 <li key={p.path}>
@@ -791,22 +833,7 @@ export function App() {
                       {name}
                       {pageFilter && <span className="wr-nav-parent">{p.path.slice(0, p.path.length - (name || "").length - 1) || "/"}</span>}
                     </span>
-                    {(() => {
-                      const doc = pageDocs[p.path];
-                      const reviewer = resolveReviewer(settings, p.path, doc);
-                      if (!reviewer) return null;
-                      const late = isOverdue({ reviewer, reviewDue: doc?.reviewDue, reviewDone: doc?.reviewDone });
-                      return (
-                        <span
-                          className={"wr-badge wr-badge-reviewer" + (late ? " wr-badge-late" : doc?.reviewDone ? " wr-badge-done" : "")}
-                          title={t("reviewerBadge", { name: reviewer })}
-                        >
-                          {doc?.reviewDone ? "✓" : "R"}
-                        </span>
-                      );
-                    })()}
-                    {cnt && cnt.r > 0 && <span className="wr-badge wr-badge-rev" title={t("pendingRevisionsBadge")}>{cnt.r}</span>}
-                    {cnt && cnt.c > 0 && <span className="wr-badge" title={t("activeCommentsBadge")}>{cnt.c}</span>}
+                    {renderNavBadges(p.path)}
                   </button>
                 </li>
               );
