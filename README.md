@@ -27,6 +27,8 @@ that the team approves before they are applied to the page.
   *Text no longer in the page* and keeps showing the original quote.
 - **Azure Wiki markdown** – images with size (`![alt](/.attachments/x.svg =560x)`) and attachments stored in
   the wiki repository are shown (and opened on click) with the user's credentials.
+- **Page tree** – the page list folds like the wiki's own: the ▸ arrow expands or collapses a page's sub-pages
+  (remembered per wiki); the open page's parents are always expanded.
 - **Resizable page list** – drag its border; the width is remembered (double-click to reset). With a filter, the
   list shows the page name with its parent path below.
 - **Hideable side panel** – the » button folds comments and revisions into a thin bar (with counters) to give the

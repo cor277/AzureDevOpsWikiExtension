@@ -88,6 +88,38 @@ export function App() {
     return v > 0 ? v : undefined;
   });
 
+  // page tree: expanded folders, remembered per wiki (nothing stored = only top-level pages shown)
+  const [expanded, setExpanded] = React.useState<Set<string>>(new Set());
+  const saveExpanded = (next: Set<string>) => {
+    setExpanded(next);
+    if (wiki) localStorage.setItem(`wr-expanded-${wiki.id}`, JSON.stringify([...next]));
+  };
+  const toggleExpanded = (path: string) => {
+    const next = new Set(expanded);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    saveExpanded(next);
+  };
+  React.useEffect(() => {
+    if (!wiki) return;
+    try {
+      setExpanded(new Set(JSON.parse(localStorage.getItem(`wr-expanded-${wiki.id}`) || "[]")));
+    } catch {
+      setExpanded(new Set());
+    }
+  }, [wiki]);
+  // the open page is always visible: expand its ancestors
+  React.useEffect(() => {
+    if (!page) return;
+    const parts = page.path.split("/").filter(Boolean);
+    const missing: string[] = [];
+    for (let i = 1; i < parts.length; i++) {
+      const anc = "/" + parts.slice(0, i).join("/");
+      if (!expanded.has(anc)) missing.push(anc);
+    }
+    if (missing.length) saveExpanded(new Set([...expanded, ...missing]));
+  }, [page?.path]);
+
   const [sideOpen, setSideOpen] = React.useState<boolean>(() => localStorage.getItem("wr-side-hidden") !== "1");
   const toggleSide = (open: boolean, which?: "comments" | "revisions") => {
     setSideOpen(open);
@@ -652,7 +684,20 @@ export function App() {
   };
 
   // ---- render -------------------------------------------------------------------------
-  const visiblePages = pageFilter ? pages.filter(p => p.path.toLowerCase().includes(pageFilter.toLowerCase())) : pages;
+  const hasChildren = React.useMemo(() => {
+    const set = new Set<string>();
+    pages.forEach(p => {
+      const i = p.path.lastIndexOf("/");
+      if (i > 0) set.add(p.path.slice(0, i));
+    });
+    return set;
+  }, [pages]);
+  const isShown = (path: string) => {
+    const parts = path.split("/").filter(Boolean);
+    for (let i = 1; i < parts.length; i++) if (!expanded.has("/" + parts.slice(0, i).join("/"))) return false;
+    return true;
+  };
+  const visiblePages = pageFilter ? pages.filter(p => p.path.toLowerCase().includes(pageFilter.toLowerCase())) : pages.filter(p => isShown(p.path));
   const activeComments = comments.filter(c => c.status === "active").length;
 
   if (!project) {
@@ -722,10 +767,26 @@ export function App() {
                 <li key={p.path}>
                   <button
                     className={"wr-nav-item" + (page?.path === p.path ? " active" : "")}
-                    style={{ paddingLeft: 8 + (pageFilter ? 0 : p.depth * 14) }}
+                    style={{ paddingLeft: 4 + (pageFilter ? 0 : p.depth * 14) }}
                     onClick={() => openPage(p.path)}
                     title={p.path}
                   >
+                    {!pageFilter && (
+                      hasChildren.has(p.path) ? (
+                        <span
+                          className={"wr-twisty" + (expanded.has(p.path) ? " open" : "")}
+                          role="button"
+                          aria-label={expanded.has(p.path) ? t("collapse") : t("expand")}
+                          aria-expanded={expanded.has(p.path)}
+                          onClick={e => {
+                            e.stopPropagation();
+                            toggleExpanded(p.path);
+                          }}
+                        />
+                      ) : (
+                        <span className="wr-twisty-space" />
+                      )
+                    )}
                     <span className="wr-nav-name">
                       {name}
                       {pageFilter && <span className="wr-nav-parent">{p.path.slice(0, p.path.length - (name || "").length - 1) || "/"}</span>}
