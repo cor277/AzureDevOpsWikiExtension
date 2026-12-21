@@ -4,8 +4,10 @@ import { CommonServiceIds, IHostNavigationService, IProjectPageService } from "a
 import { Button } from "azure-devops-ui/Button";
 import { Spinner, SpinnerSize } from "azure-devops-ui/Spinner";
 
-import { CommentThread, PageKey, ReviewSettings, Revision, DEFAULT_SETTINGS, isGeneratedPage } from "../services/models";
-import { WikiInfo, baseUrl, flattenTree, getPage, getPageTree, isProjectAdmin, listWikis, loadRepoFile } from "../services/wikiService";
+import { CommentThread, PageDoc, PageKey, ReviewSettings, Revision, DEFAULT_SETTINGS, isGeneratedPage } from "../services/models";
+import { PageRoles, isReviewer as userIsReviewer, resolveReviewer, resolveRoles } from "../services/roles";
+import { PageRolesBar, PageRolesDialog, PageRolesValue, isOverdue } from "../components/Roles";
+import { WikiInfo, baseUrl, flattenTree, getPage, getPageTree, isProjectAdmin, lastPageAuthor, listWikis, loadRepoFile } from "../services/wikiService";
 import { SyncContext, closeForDeletion, syncPage } from "../services/workItemSync";
 import * as store from "../services/reviewStore";
 import { applyRevision, isApproved, occurrenceIndexes } from "../services/revisionLogic";
@@ -19,6 +21,7 @@ interface PageState {
   path: string;
   content: string;
   eTag: string;
+  gitItemPath?: string;
 }
 
 interface SelectionPopup {
@@ -29,7 +32,7 @@ interface SelectionPopup {
   y: number;
 }
 
-type Dialog = { kind: "suggest"; selection: string; occurrence: number } | { kind: "settings" } | undefined;
+type Dialog = { kind: "suggest"; selection: string; occurrence: number } | { kind: "settings" } | { kind: "roles" } | undefined;
 
 /** Deep link parameters of the hub URL: ?wiki=<id or name>&path=<page path>&thread=<comment / revision id>. */
 interface DeepLink {
@@ -77,6 +80,80 @@ export function App() {
   const [syncErrors, setSyncErrors] = React.useState<Record<string, string>>({});
   const [orphanIds, setOrphanIds] = React.useState<string[]>([]);
   const deepLink = React.useRef<DeepLink>();
+  const [pageDoc, setPageDoc] = React.useState<PageDoc>();
+  const [roles, setRoles] = React.useState<PageRoles>();
+  const [pageDocs, setPageDocs] = React.useState<Record<string, PageDoc>>({});
+  const [navWidth, setNavWidth] = React.useState<number | undefined>(() => {
+    const v = parseInt(localStorage.getItem("wr-nav-width") || "", 10);
+    return v > 0 ? v : undefined;
+  });
+
+  // page tree: expanded folders, remembered per wiki (nothing stored = only top-level pages shown)
+  const [expanded, setExpanded] = React.useState<Set<string>>(new Set());
+  const saveExpanded = (next: Set<string>) => {
+    setExpanded(next);
+    if (wiki) localStorage.setItem(`wr-expanded-${wiki.id}`, JSON.stringify([...next]));
+  };
+  const toggleExpanded = (path: string) => {
+    const next = new Set(expanded);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    saveExpanded(next);
+  };
+  React.useEffect(() => {
+    if (!wiki) return;
+    try {
+      setExpanded(new Set(JSON.parse(localStorage.getItem(`wr-expanded-${wiki.id}`) || "[]")));
+    } catch {
+      setExpanded(new Set());
+    }
+  }, [wiki]);
+  // the open page is always visible: expand its ancestors
+  React.useEffect(() => {
+    if (!page) return;
+    const parts = page.path.split("/").filter(Boolean);
+    const missing: string[] = [];
+    for (let i = 1; i < parts.length; i++) {
+      const anc = "/" + parts.slice(0, i).join("/");
+      if (!expanded.has(anc)) missing.push(anc);
+    }
+    if (missing.length) saveExpanded(new Set([...expanded, ...missing]));
+  }, [page?.path]);
+
+  const [sideOpen, setSideOpen] = React.useState<boolean>(() => localStorage.getItem("wr-side-hidden") !== "1");
+  const toggleSide = (open: boolean, which?: "comments" | "revisions") => {
+    setSideOpen(open);
+    if (which) setTab(which);
+    if (open) localStorage.removeItem("wr-side-hidden");
+    else localStorage.setItem("wr-side-hidden", "1");
+  };
+
+  // a hidden panel reopens when something needs it: a highlight is clicked, a comment is started, a deep link selects an item
+  React.useEffect(() => {
+    if (draftQuote || selectedComment || selectedRevision) setSideOpen(true);
+  }, [draftQuote, selectedComment, selectedRevision]);
+
+  /** Drag the border of the page list to resize it (width remembered per browser). */
+  const startNavResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const nav = (e.currentTarget as HTMLElement).previousElementSibling as HTMLElement | null;
+    const startX = e.clientX;
+    const startW = nav ? nav.getBoundingClientRect().width : 260;
+    let last = startW;
+    const move = (ev: MouseEvent) => {
+      last = Math.min(700, Math.max(160, startW + ev.clientX - startX));
+      setNavWidth(last);
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      document.body.classList.remove("wr-resizing");
+      localStorage.setItem("wr-nav-width", String(Math.round(last)));
+    };
+    document.body.classList.add("wr-resizing");
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
 
   const contentRef = React.useRef<HTMLDivElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
@@ -137,7 +214,10 @@ export function App() {
   const refreshCounts = React.useCallback(async () => {
     if (!project || !wiki) return;
     try {
-      const [cs, rs] = await Promise.all([store.getAllComments(project.id), store.getAllRevisions(project.id)]);
+      const [cs, rs, docs] = await Promise.all([store.getAllComments(project.id), store.getAllRevisions(project.id), store.getAllPageDocs(project.id)]);
+      const byPath: Record<string, PageDoc> = {};
+      docs.filter(d => d.wikiId === wiki.id).forEach(d => (byPath[d.path] = d));
+      setPageDocs(byPath);
       const map: Record<string, { c: number; r: number }> = {};
       const get = (p: string) => (map[p] = map[p] || { c: 0, r: 0 });
       cs.filter(c => c.wikiId === wiki.id && c.status === "active").forEach(c => get(c.path).c++);
@@ -190,6 +270,17 @@ export function App() {
   }, []);
   const workItemHref = (id: number) => (orgUrl && project ? `${orgUrl}${encodeURIComponent(project.name)}/_workitems/edit/${id}` : "");
 
+  /** Roles of the page: page overrides (page document) + rules + default owner / last author. */
+  const loadRoles = async (key: PageKey, gitItemPath?: string, s: ReviewSettings = settings) => {
+    if (!wiki) return;
+    const doc = await store.findPageDoc(key);
+    const r = await resolveRoles(s, key.path, doc, () => (gitItemPath ? lastPageAuthor(key.projectId, wiki, gitItemPath) : Promise.resolve(undefined)));
+    if (currentPath.current === key.path) {
+      setPageDoc(doc);
+      setRoles(r);
+    }
+  };
+
   const openPage = async (path: string, thread?: string) => {
     if (!project || !wiki) return;
     currentPath.current = path;
@@ -202,10 +293,13 @@ export function App() {
       localStorage.setItem(`wr-page-${wiki.id}`, path);
       const key = { projectId: project.id, wikiId: wiki.id, path };
       const [p, cs, rs] = await Promise.all([getPage(project.id, wiki, path), store.getComments(key), store.getRevisions(key)]);
-      setPage({ path: p.path || path, content: p.content, eTag: p.eTag });
+      setPage({ path: p.path || path, content: p.content, eTag: p.eTag, gitItemPath: p.gitItemPath });
       setComments(cs);
       setRevisions(rs);
       setSyncErrors({});
+      setRoles(undefined);
+      setPageDoc(undefined);
+      loadRoles(key, p.gitItemPath).catch(report);
       scrollRef.current?.scrollTo(0, 0);
       if (thread) {
         if (cs.some(c => c.id === thread)) {
@@ -235,7 +329,7 @@ export function App() {
     setRevisions(rs);
     if (reloadContent) {
       const p = await getPage(project.id, wiki, key.path);
-      setPage({ path: key.path, content: p.content, eTag: p.eTag });
+      setPage({ path: key.path, content: p.content, eTag: p.eTag, gitItemPath: p.gitItemPath });
     }
     refreshCounts();
   };
@@ -335,6 +429,16 @@ export function App() {
       e.preventDefault();
       if (/^(https?:|mailto:)/i.test(href)) {
         window.open(href, "_blank", "noopener");
+      } else if (/(^|\/)\.attachments\//i.test(href) && project && wiki) {
+        // wiki attachment (e.g. the SVG of a diagram): needs authentication, open it as a blob
+        const tab = window.open("", "_blank");
+        const clean = decodeURIComponent(href.split(/[?#]/)[0]).replace(/^\.\//, "");
+        loadRepoFile(project.id, wiki, clean)
+          .then(u => (tab ? (tab.location.href = u) : window.open(u, "_blank")))
+          .catch(err => {
+            tab?.close();
+            report(err);
+          });
       } else if (href.startsWith("#")) {
         contentRef.current?.querySelector(href)?.scrollIntoView();
       } else {
@@ -482,7 +586,7 @@ export function App() {
         return { ...d, votes };
       });
       const generatedPage = isGeneratedPage(settings, updated.path);
-      if (v === "approved" && (settings.autoApply || generatedPage) && updated.status === "pending" && isApproved(updated, settings)) {
+      if (v === "approved" && (settings.autoApply || generatedPage) && updated.status === "pending" && isApproved(updated, settings, roles)) {
         await doApply(updated);
       } else {
         await reloadReviewData();
@@ -526,15 +630,117 @@ export function App() {
   const saveSettings = async (s: ReviewSettings) => {
     if (!project || !isAdmin) return;
     try {
-      setSettings(await store.saveSettings(project.id, s));
+      const saved = await store.saveSettings(project.id, s);
+      setSettings(saved);
       setDialog(undefined);
+      const key = pageKey();
+      if (key) loadRoles(key, page?.gitItemPath, saved).catch(report);
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  // ---- page roles ---------------------------------------------------------------------
+  const saveRoles = async (v: PageRolesValue) => {
+    const key = pageKey();
+    if (!key || !isAdmin) return;
+    try {
+      await store.getPageDoc(key);
+      await store.mutatePageDoc(key, d => {
+        const reviewerChanged = (d.reviewer || "").toLowerCase() !== v.reviewer.toLowerCase();
+        return {
+          ...d,
+          owner: v.owner || undefined,
+          reviewer: v.reviewer || undefined,
+          reviewDue: v.reviewDue || undefined,
+          approvers: v.approvers.length ? v.approvers : undefined,
+          requiredApprovals: v.requiredApprovals,
+          ...(reviewerChanged
+            ? { reviewAssignedBy: v.reviewer ? me : undefined, reviewAssignedAt: v.reviewer ? new Date().toISOString() : undefined, reviewDone: undefined }
+            : {})
+        };
+      });
+      setDialog(undefined);
+      await loadRoles(key, page?.gitItemPath);
+      refreshCounts();
+      runSync(key);
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  const setReviewDone = async (done: boolean) => {
+    const key = pageKey();
+    if (!key || !roles || !(isAdmin || userIsReviewer(roles, me))) return;
+    try {
+      await store.getPageDoc(key);
+      await store.mutatePageDoc(key, d => ({ ...d, reviewDone: done ? { by: me, at: new Date().toISOString() } : undefined }));
+      await loadRoles(key, page?.gitItemPath);
+      refreshCounts();
+      runSync(key);
     } catch (e) {
       report(e);
     }
   };
 
   // ---- render -------------------------------------------------------------------------
-  const visiblePages = pageFilter ? pages.filter(p => p.path.toLowerCase().includes(pageFilter.toLowerCase())) : pages;
+  const hasChildren = React.useMemo(() => {
+    const set = new Set<string>();
+    pages.forEach(p => {
+      const i = p.path.lastIndexOf("/");
+      if (i > 0) set.add(p.path.slice(0, i));
+    });
+    return set;
+  }, [pages]);
+  const isShown = (path: string) => {
+    const parts = path.split("/").filter(Boolean);
+    for (let i = 1; i < parts.length; i++) if (!expanded.has("/" + parts.slice(0, i).join("/"))) return false;
+    return true;
+  };
+  /**
+   * Badges of a page in the list. A collapsed page also sums up its hidden sub-pages, so a review or pending
+   * work further down stays visible (dashed outline = includes sub-pages).
+   */
+  const renderNavBadges = (path: string) => {
+    const folded = !pageFilter && hasChildren.has(path) && !expanded.has(path);
+    const paths = folded ? pages.filter(x => x.path === path || x.path.startsWith(path + "/")).map(x => x.path) : [path];
+    let r = 0, c = 0, inReview = 0, late = 0, done = 0;
+    const names: string[] = [];
+    paths.forEach(x => {
+      const cnt = counts[x];
+      if (cnt) { r += cnt.r; c += cnt.c; }
+      const doc = pageDocs[x];
+      const reviewer = resolveReviewer(settings, x, doc);
+      if (!reviewer) return;
+      if (doc?.reviewDone) done++;
+      else {
+        inReview++;
+        if (isOverdue({ reviewer, reviewDue: doc?.reviewDue, reviewDone: doc?.reviewDone })) late++;
+      }
+      if (!names.includes(reviewer)) names.push(reviewer);
+    });
+    const agg = folded ? " wr-badge-agg" : "";
+    const sub = folded ? " " + t("inSubPages") : "";
+    const reviewTitle = !folded
+      ? t("reviewerBadge", { name: names[0] || "" })
+      : t("reviewsSummary", { open: inReview, late, done, names: names.join(", ") });
+    return (
+      <>
+        {inReview + done > 0 && (
+          <span
+            className={"wr-badge wr-badge-reviewer" + (late ? " wr-badge-late" : inReview ? "" : " wr-badge-done") + agg}
+            title={reviewTitle}
+          >
+            {inReview ? "R" : "✓"}
+          </span>
+        )}
+        {r > 0 && <span className={"wr-badge wr-badge-rev" + agg} title={t("pendingRevisionsBadge") + sub}>{r}</span>}
+        {c > 0 && <span className={"wr-badge" + agg} title={t("activeCommentsBadge") + sub}>{c}</span>}
+      </>
+    );
+  };
+
+  const visiblePages = pageFilter ? pages.filter(p => p.path.toLowerCase().includes(pageFilter.toLowerCase())) : pages.filter(p => isShown(p.path));
   const activeComments = comments.filter(c => c.status === "active").length;
 
   if (!project) {
@@ -594,23 +800,40 @@ export function App() {
       )}
 
       <div className="wr-body">
-        <nav className="wr-nav">
+        <nav className="wr-nav" style={navWidth ? { width: navWidth } : undefined}>
           <input className="wr-search" placeholder={t("filterPages")} value={pageFilter} onChange={e => setPageFilter(e.target.value)} />
           <ul>
             {visiblePages.map(p => {
-              const cnt = counts[p.path];
               const name = p.path.split("/").pop();
               return (
                 <li key={p.path}>
                   <button
                     className={"wr-nav-item" + (page?.path === p.path ? " active" : "")}
-                    style={{ paddingLeft: 8 + (pageFilter ? 0 : p.depth * 14) }}
+                    style={{ paddingLeft: 4 + (pageFilter ? 0 : p.depth * 14) }}
                     onClick={() => openPage(p.path)}
                     title={p.path}
                   >
-                    <span className="wr-nav-name">{pageFilter ? p.path : name}</span>
-                    {cnt && cnt.r > 0 && <span className="wr-badge wr-badge-rev" title={t("pendingRevisionsBadge")}>{cnt.r}</span>}
-                    {cnt && cnt.c > 0 && <span className="wr-badge" title={t("activeCommentsBadge")}>{cnt.c}</span>}
+                    {!pageFilter && (
+                      hasChildren.has(p.path) ? (
+                        <span
+                          className={"wr-twisty" + (expanded.has(p.path) ? " open" : "")}
+                          role="button"
+                          aria-label={expanded.has(p.path) ? t("collapse") : t("expand")}
+                          aria-expanded={expanded.has(p.path)}
+                          onClick={e => {
+                            e.stopPropagation();
+                            toggleExpanded(p.path);
+                          }}
+                        />
+                      ) : (
+                        <span className="wr-twisty-space" />
+                      )
+                    )}
+                    <span className="wr-nav-name">
+                      {name}
+                      {pageFilter && <span className="wr-nav-parent">{p.path.slice(0, p.path.length - (name || "").length - 1) || "/"}</span>}
+                    </span>
+                    {renderNavBadges(p.path)}
                   </button>
                 </li>
               );
@@ -618,6 +841,17 @@ export function App() {
           </ul>
         </nav>
 
+        <div
+          className="wr-splitter"
+          onMouseDown={startNavResize}
+          onDoubleClick={() => {
+            setNavWidth(undefined);
+            localStorage.removeItem("wr-nav-width");
+          }}
+          role="separator"
+          aria-orientation="vertical"
+          title={t("resizePages")}
+        />
         <main className="wr-main" ref={scrollRef} onMouseUp={onContentMouseUp}>
           {loadingPage && <div className="wr-center"><Spinner size={SpinnerSize.large} /></div>}
           {!loadingPage && page && (
@@ -628,6 +862,15 @@ export function App() {
                 <span className="wr-wi-error-text">⚠ {t("wiSyncError", { error: syncErrors.page })}</span>
               )}
             </div>
+          )}
+          {!loadingPage && page && roles && (
+            <PageRolesBar
+              roles={roles}
+              isAdmin={isAdmin}
+              isReviewer={userIsReviewer(roles, me)}
+              onEdit={() => setDialog({ kind: "roles" })}
+              onReviewDone={setReviewDone}
+            />
           )}
           {!loadingPage && page && generated && <div className="wr-banner-generated">{t("generatedBanner")}</div>}
           {/* always mounted: the content is written into it by a layout effect */}
@@ -654,7 +897,20 @@ export function App() {
           )}
         </main>
 
-        <aside className="wr-side">
+        {!sideOpen && (
+          <aside className="wr-side-rail">
+            <button onClick={() => toggleSide(true)} title={t("showPanel")} aria-label={t("showPanel")}>«</button>
+            <button onClick={() => toggleSide(true, "comments")} title={t("tabComments")}>
+              <span className="wr-rail-label">{t("tabComments")}</span>
+              {activeComments > 0 && <span className="wr-badge">{activeComments}</span>}
+            </button>
+            <button onClick={() => toggleSide(true, "revisions")} title={t("tabRevisions")}>
+              <span className="wr-rail-label">{t("tabRevisions")}</span>
+              {pendingRevisions.length > 0 && <span className="wr-badge wr-badge-rev">{pendingRevisions.length}</span>}
+            </button>
+          </aside>
+        )}
+        <aside className="wr-side" style={sideOpen ? undefined : { display: "none" }}>
           <div className="wr-tabs">
             <button className={tab === "comments" ? "active" : ""} onClick={() => setTab("comments")}>
               {t("tabComments")} {activeComments > 0 && <span className="wr-badge">{activeComments}</span>}
@@ -662,6 +918,7 @@ export function App() {
             <button className={tab === "revisions" ? "active" : ""} onClick={() => setTab("revisions")}>
               {t("tabRevisions")} {pendingRevisions.length > 0 && <span className="wr-badge wr-badge-rev">{pendingRevisions.length}</span>}
             </button>
+            <button className="wr-tabs-hide" onClick={() => toggleSide(false)} title={t("hidePanel")} aria-label={t("hidePanel")}>»</button>
           </div>
           {tab === "comments" ? (
             <CommentsPanel
@@ -693,6 +950,7 @@ export function App() {
               onCloseRejected={r => closeRevision(r, "rejected")}
               onReply={replyRevision}
               generated={generated}
+              roles={roles}
               syncErrors={syncErrors}
               boardEnabled={settings.workItems.enabled}
               workItemHref={workItemHref}
@@ -703,6 +961,9 @@ export function App() {
 
       {dialog?.kind === "suggest" && page && (
         <SuggestDialog source={page.content} selection={dialog.selection} occurrence={dialog.occurrence} onSubmit={submitSuggestion} onClose={() => setDialog(undefined)} />
+      )}
+      {dialog?.kind === "roles" && isAdmin && page && roles && (
+        <PageRolesDialog page={page.path} current={pageDoc} inherited={roles} onSave={saveRoles} onClose={() => setDialog(undefined)} />
       )}
       {dialog?.kind === "settings" && isAdmin && <SettingsDialog settings={settings} onSave={saveSettings} onClose={() => setDialog(undefined)} />}
     </div>

@@ -9,7 +9,9 @@ that the team approves before they are applied to the page.
   threads support replies and can be resolved / reopened.
 - **Suggested changes (track changes)** – select text and click *Propose change*: reviewers see the
   original text struck through and the proposal underlined, directly in the page.
-- **Approval workflow** – reviewers approve or reject. When the required number of approvals is reached
+- **Page roles** – every page has an *owner* (approves revisions), an optional *reviewer* assigned by
+  administrators, and a configurable list of *approvers* with the number of approvals needed.
+- **Approval workflow** – approvers approve or reject. When the required number of approvals is reached
   the change is applied to the wiki (automatically or with one click), with a commit comment that names
   the author. A single rejection blocks the revision.
 - **Conflict safety** – revisions are applied with optimistic concurrency: if the page changed meanwhile,
@@ -23,6 +25,15 @@ that the team approves before they are applied to the page.
   and a comment or revision.
 - **Lost anchors** – when the commented text is no longer in the page, the comment is flagged
   *Text no longer in the page* and keeps showing the original quote.
+- **Azure Wiki markdown** – images with size (`![alt](/.attachments/x.svg =560x)`) and attachments stored in
+  the wiki repository are shown (and opened on click) with the user's credentials.
+- **Page tree** – the page list folds like the wiki's own: the ▸ arrow expands or collapses a page's sub-pages
+  (remembered per wiki); the open page's parents are always expanded. A collapsed page shows the badges of its
+  hidden sub-pages too (dashed outline): reviewer R (red when late), pending revisions, active comments.
+- **Resizable page list** – drag its border; the width is remembered (double-click to reset). With a filter, the
+  list shows the page name with its parent path below.
+- **Hideable side panel** – the » button folds comments and revisions into a thin bar (with counters) to give the
+  page the full width; it reopens from that bar, or by itself when you click a highlight or start a comment.
 - **Per-page badges** – the page list shows how many active comments and pending revisions each page has.
 - **English and Italian UI** – the language follows each user's Azure DevOps profile
   (*User settings → Time and Locale → Language*): Italian profiles get the Italian UI, everyone else English.
@@ -48,8 +59,24 @@ that the team approves before they are applied to the page.
 | Required approvals | 1 |
 | Author can approve own revision | No |
 | Apply automatically once approved | Yes |
+| Page roles (owner, reviewer, approvers) | owner = author of the page's last change, sole approver |
 | Generated pages (path prefixes) | none |
 | Board integration | Off |
+
+### Page roles
+
+| Role | Who | What |
+|---|---|---|
+| **Owner** | page setting, else rule, else default owner, else the author of the page's last change | Approves revisions (by default the only approver, own revisions included) |
+| **Reviewer** | page setting or rule (optional), with an optional due date | Gets the page work item; clicks *Complete review* when done |
+| **Approvers** | page setting, else rule, else the owner; plus the number of approvals required | Only approvers can approve or reject; one rejection blocks the revision |
+
+- Rules (*Settings → Page roles*), one per line, the most specific path prefix wins field by field:
+  `/Privacy Data Book => owner=a@example.com; reviewer=b@example.com; approvers=a@example.com, c@example.com; required=2`
+- Page overrides (*Page roles* button on the page) and reviewer assignment are for project administrators only.
+- Approvers other than the owner cannot approve their own revisions unless *Authors can approve their own
+  revisions* is on.
+- The page list marks pages with a reviewer (**R**, red when overdue, ✓ when the review is complete).
 
 ### Board integration
 
@@ -58,14 +85,20 @@ When enabled (*Settings → Board integration*):
 - The first comment or revision on a page creates a parent work item *Work on wiki page: &lt;page&gt;*. The type is
   automatic (Product Backlog Item, User Story, Requirement or Issue, depending on the process) or configurable.
 - Each comment / revision creates a child *Task* titled *Comment #n · &lt;page&gt;* or *Revision #n · &lt;page&gt;*.
-- **Owner** of a page, who gets the Tasks: the most specific *path prefix → owner* rule, otherwise the default
-  owner, otherwise the author of the page's last commit.
+- The parent work item belongs to the page's **reviewer** (or the owner, when there is no reviewer); it is created
+  as soon as a reviewer is assigned, who is @mentioned with the due date.
+- **Tasks**: comments and revisions of the reviewer go to the **owner**; those of anybody else (owner,
+  administrators, stakeholders) go to the **reviewer**; without a reviewer, everything goes to the owner. When the
+  roles change, open Tasks are reassigned.
 - Area path and iteration: configurable; by default the team's default area and the sprint containing today
   (between sprints: the next one to start, so open work never lands in a finished sprint).
+  *Only sprints whose path contains* restricts the choice (e.g. `Sprint`) when the team also follows other
+  iterations. The reviewer's due date is written to the parent's *Target Date*.
 - Every message in the hub is copied as a work item comment mentioning its author and the owner. Optionally,
   comments written directly on the work item are imported into the thread.
 - Resolving a comment, or approving / rejecting / withdrawing a revision, closes the Task with a note; reopening a
-  comment reopens it. The parent closes when all its Tasks are closed and reopens when a new one arrives.
+  comment reopens it. The parent closes when all its Tasks are closed (and, with a reviewer, the review is
+  complete) and reopens when a new one arrives.
 - **Confidentiality:** titles and fields of work items contain only the page, the type and the number (plus a
   link and a quote of the page text truncated to 80 characters). The text of comments is only copied into work
   item comments.
@@ -78,7 +111,9 @@ When enabled (*Settings → Board integration*):
 
 Comments and revisions live in the extension data collections `comments-<projectId>` and `revisions-<projectId>`;
 per-page data in `pages-<projectId>`. Fields added by the board integration: `workItemId`, `pbiId`, `number`,
-`wiCommentId`, `wiSyncedStatus`, `replies[].wiCommentId` (and the page document's `pbiId`, `seq`). Revision status
+`wiCommentId`, `wiSyncedStatus`, `wiAssignee`, `replies[].wiCommentId` (and the page document's `pbiId`, `seq`,
+`wiAssignee`, `wiReviewerNotified`). Page roles set on a page live in its page document: `owner`, `reviewer`,
+`reviewDue`, `approvers`, `requiredApprovals`, `reviewDone`. `author.login` / `votes[].user.login` hold the account name. Revision status
 `accepted` (with `acceptedBy` / `acceptedAt`) marks an approved change on a generated page; an external tool sets
 `status: "applied"` and `recepita: <ISO date>` once it is incorporated. Unknown fields are preserved on update.
 Work item comments containing `[Wiki Review]` are never imported into threads.
@@ -104,6 +139,7 @@ user. A user who cannot edit the wiki cannot edit it through this extension eith
 - **Settings** can only be changed by project or organization administrators; everyone else sees them read-only.
 - Azure DevOps extension data storage has no per-document permissions, so approval rules are enforced by the
   extension UI. The authoritative protection is the wiki's own *Contribute* permission, enforced by Azure DevOps.
+  The same applies to page roles (who may assign reviewers, who may approve).
 - Images in pages are read from the wiki repository; users without read access to it will not see them.
 
 ## Privacy

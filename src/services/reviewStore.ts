@@ -38,7 +38,7 @@ export function newId(): string {
 
 export function currentUser(): UserRef {
   const u = SDK.getUser();
-  return { id: u.id, name: u.displayName || u.name, imageUrl: u.imageUrl };
+  return { id: u.id, name: u.displayName || u.name, imageUrl: u.imageUrl, login: u.name };
 }
 
 function samePage(a: PageKey, b: PageKey) {
@@ -130,6 +130,15 @@ export function mutateRevision(projectId: string, id: string, fn: (r: Revision) 
   return mutate<Revision>(revisionsCollection(projectId), id, fn);
 }
 
+/** Page document, or undefined when the page has none yet (read-only: never creates it). */
+export async function findPageDoc(key: PageKey): Promise<PageDoc | undefined> {
+  try {
+    return (await (await manager()).getDocument(pagesCollection(key.projectId), pageDocId(key.wikiId, key.path))) as PageDoc;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Page document; created on first use. */
 export async function getPageDoc(key: PageKey): Promise<PageDoc> {
   const m = await manager();
@@ -147,6 +156,11 @@ export async function getPageDoc(key: PageKey): Promise<PageDoc> {
   }
 }
 
+/** All page documents of a project (roles shown in the page list). */
+export async function getAllPageDocs(projectId: string): Promise<PageDoc[]> {
+  return getAll<PageDoc>(pagesCollection(projectId));
+}
+
 export function mutatePageDoc(key: PageKey, fn: (p: PageDoc) => PageDoc) {
   return mutate<PageDoc>(pagesCollection(key.projectId), pageDocId(key.wikiId, key.path), fn);
 }
@@ -156,6 +170,12 @@ export function normalizeSettings(v: Partial<ReviewSettings> | undefined): Revie
   s.generatedPrefixes = Array.isArray(s.generatedPrefixes) ? s.generatedPrefixes : [];
   s.workItems = { ...DEFAULT_WORK_ITEM_SETTINGS, ...((v && v.workItems) || {}) };
   s.workItems.ownerRules = Array.isArray(s.workItems.ownerRules) ? s.workItems.ownerRules : [];
+  if (v && v.roles) {
+    s.roles = { defaultOwner: v.roles.defaultOwner || "", rules: Array.isArray(v.roles.rules) ? v.roles.rules : [] };
+  } else {
+    // 1.1.x kept the owner in the board settings
+    s.roles = { defaultOwner: s.workItems.defaultOwner || "", rules: s.workItems.ownerRules.map(r => ({ prefix: r.prefix, owner: r.owner })) };
+  }
   return s;
 }
 

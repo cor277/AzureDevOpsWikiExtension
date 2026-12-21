@@ -27,9 +27,19 @@ export function applyTrackChanges(source: string, revisions: Revision[]): string
   return out;
 }
 
+const escapeAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Azure Wiki image size: ![alt](url =WxH), ![alt](url =Wx), ![alt](url =xH) -> <img width height>. */
+export function azureImageSizes(source: string): string {
+  return source.replace(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?\s+=(\d*)x(\d*)\s*\)/g, (_m, alt: string, url: string, w: string, h: string) => {
+    const size = (w ? ` width="${w}"` : "") + (h ? ` height="${h}"` : "");
+    return `<img src="${escapeAttr(url)}" alt="${escapeAttr(alt)}"${size}>`;
+  });
+}
+
 export function renderMarkdown(source: string): string {
   // Azure DevOps specific tokens that marked does not know
-  const prepared = source.replace(/^\[\[_TOC_\]\]\s*$/gim, "").replace(/^\[\[_TOSP_\]\]\s*$/gim, "");
+  const prepared = azureImageSizes(source.replace(/^\[\[_TOC_\]\]\s*$/gim, "").replace(/^\[\[_TOSP_\]\]\s*$/gim, ""));
   const html = marked.parse(prepared, { async: false }) as string;
   return DOMPurify.sanitize(html, { ADD_ATTR: ["data-rev", "target"] });
 }

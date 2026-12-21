@@ -150,7 +150,11 @@ export async function loadRepoFile(projectId: string, wiki: WikiInfo, path: stri
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error(String(res.status));
-  return URL.createObjectURL(await res.blob());
+  // the API answers application/octet-stream: browsers render SVG in <img> only with its real type
+  const blob = await res.blob();
+  const ext = (full.split(".").pop() || "").toLowerCase();
+  const types: Record<string, string> = { svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+  return URL.createObjectURL(types[ext] ? new Blob([blob], { type: types[ext] }) : blob);
 }
 
 const PROJECT_NAMESPACE = "52d39943-cb85-4d7f-8fa8-c6baac873819";
